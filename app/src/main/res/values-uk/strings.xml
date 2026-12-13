@@ -80,4 +80,10 @@
     <string name="youtube_session_reset_done">Сесію YouTube очищено. Перезавантажуємо...</string>
     <string name="tv_settings_badge">⚙ Налаштування (утрим. Назад)</string>
     <string name="tv_back_menu_message">Відкрити налаштування TubeMute чи вийти з додатку?</string>
+    <string name="no_browser_update_title">Встановлення на ТВ або з флешки</string>
+    <string name="no_browser_update_message">На цьому телевізорі немає браузера для прямого завантаження APK.\n\nВстановіть з Google Play додаток «Downloader» або ТВ-браузер і відкрийте коротку адресу:\n%1$s\n\nАбо скачайте APK за цим посиланням на телефон/ПК і встановіть із USB-флешки.</string>
+    <string name="btn_install_browser_tv">Відкрити Google Play</string>
+    <string name="btn_download_page">Сторінка / USB</string>
+    <string name="update_debug_signature_warning">\n\nУвага: встановлено тестову (debug) збірку. Якщо при оновленні з’явиться помилка, спочатку видаліть цю версію та встановіть новий APK заново.</string>
+    <string name="promo_default_cta">Детальніше</string>
 </resources>

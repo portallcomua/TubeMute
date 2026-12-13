@@ -2,13 +2,13 @@
 /**
  * Plugin Name: TubeMute
  * Description: Central user, trial, device and PRO access management for TubeMute Android.
- * Version: 2.4.2
+ * Version: 2.4.5
  * Author: UA Server
  */
 if (!defined('ABSPATH')) { exit; }
 
 final class TubeMute {
-    const VERSION = '2.4.2';
+    const VERSION = '2.4.5';
     const DB_VERSION = '2';
     const GITHUB_REPO = 'portallcomua/TubeMute';
     const UPDATE_CACHE = 'tubemute_gh_release_cache';
@@ -29,6 +29,7 @@ final class TubeMute {
         add_filter('plugin_action_links_' . plugin_basename(__FILE__), [__CLASS__, 'plugin_action_links']);
         add_action(self::CRON, [__CLASS__, 'send_due_reminders']);
         add_action('init', [__CLASS__, 'schedule']);
+        add_action('init', [__CLASS__, 'handle_short_download_routes'], 1);
     }
 
     public static function maybe_upgrade() {
@@ -51,6 +52,12 @@ final class TubeMute {
             'freemius_product_id' => '',
             'freemius_plan_id' => '',
             'currency_label' => 'PRO',
+            'promo_enabled' => 1,
+            'promo_use_uapm' => 1,
+            'promo_uapm_slug' => 'tubemute-access-api',
+            'promo_title' => '',
+            'promo_url' => '',
+            'promo_cta' => 'Детальніше',
         ];
     }
     private static function settings() { return wp_parse_args(get_option(self::OPT, []), self::defaults()); }
@@ -116,6 +123,160 @@ final class TubeMute {
         register_rest_route('tubemute/v1', '/freemius/webhook', [
             'methods' => 'POST', 'callback' => [__CLASS__, 'freemius_webhook'], 'permission_callback' => '__return_true'
         ]);
+    }
+
+    public static function handle_short_download_routes() {
+        if (is_admin() || wp_doing_ajax() || wp_doing_cron()) { return; }
+        $req_uri = isset($_SERVER['REQUEST_URI']) ? (string)$_SERVER['REQUEST_URI'] : '';
+        $req_path = trim((string)parse_url($req_uri, PHP_URL_PATH), '/');
+        $home_path = trim((string)parse_url(home_url('/'), PHP_URL_PATH), '/');
+        if ($home_path !== '' && strpos($req_path, $home_path . '/') === 0) {
+            $req_path = substr($req_path, strlen($home_path) + 1);
+        } elseif ($req_path === $home_path) {
+            $req_path = '';
+        }
+        $lower = strtolower($req_path);
+        if ($lower !== 'tm' && $lower !== 'tm-apk') { return; }
+
+        $release = self::fetch_latest_github_release(false);
+        $version = !empty($release['version']) ? (string)$release['version'] : self::VERSION;
+        $fallback_apk = 'https://github.com/' . self::GITHUB_REPO . '/releases/latest/download/TubeMute-latest.apk';
+        $apk_url = !empty($release['apk_url']) ? (string)$release['apk_url'] : $fallback_apk;
+        $release_url = !empty($release['html_url']) ? (string)$release['html_url'] : ('https://github.com/' . self::GITHUB_REPO . '/releases/latest');
+
+        if ($lower === 'tm-apk' || !empty($_GET['dl'])) {
+            nocache_headers();
+            wp_redirect($apk_url, 302);
+            exit;
+        }
+
+        nocache_headers();
+        header('Content-Type: text/html; charset=utf-8');
+        header('X-Robots-Tag: noindex, nofollow');
+        $short_dl = home_url('/tm-apk');
+        $short_page = home_url('/tm');
+        echo '<!doctype html><html lang="uk"><head><meta charset="utf-8">'
+            . '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            . '<title>TubeMute v' . esc_html($version) . ' — Завантаження APK</title>'
+            . '<style>'
+            . '*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;line-height:1.5;padding:20px}'
+            . '.wrap{max-width:720px;margin:0 auto}'
+            . '.card{background:#111c33;border:1px solid #243554;border-radius:16px;padding:24px;margin-bottom:18px}'
+            . 'h1{margin:0 0 8px;font-size:28px}h2{margin:0 0 10px;font-size:19px;color:#e2e8f0}'
+            . '.sub{color:#94a3b8;margin:0 0 20px;font-size:15px}'
+            . '.btn{display:inline-block;padding:16px 26px;border-radius:12px;font-weight:700;font-size:18px;text-decoration:none;margin:6px 10px 6px 0;border:2px solid transparent}'
+            . '.btn-primary{background:#e11d48;color:#fff}.btn-primary:focus,.btn-primary:hover{outline:none;border-color:#fff;background:#be123c}'
+            . '.btn-sec{background:#1e293b;color:#f8fafc;border-color:#475569}.btn-sec:focus,.btn-sec:hover{outline:none;border-color:#fff;background:#334155}'
+            . '.urlbox{background:#070d18;border:1px dashed #38bdf8;border-radius:10px;padding:12px 16px;font-family:monospace;font-size:20px;color:#38bdf8;margin:10px 0;word-break:break-all}'
+            . 'ol{margin:8px 0 0 20px;padding:0;color:#cbd5e1}li{margin-bottom:8px}'
+            . '.warn{background:#2b1d0e;border:1px solid #92400e;color:#fde68a;padding:12px 16px;border-radius:10px;font-size:14px;margin-top:16px}'
+            . '</style></head><body><div class="wrap">'
+            . '<div class="card">'
+            . '<h1>TubeMute v' . esc_html($version) . '</h1>'
+            . '<p class="sub">Офіційний файл встановлення APK для Android TV, Google TV та смартфона.</p>'
+            . '<a class="btn btn-primary" href="' . esc_url($apk_url) . '" autofocus>&#11015; Завантажити TubeMute v' . esc_html($version) . ' (APK)</a>'
+            . '<a class="btn btn-sec" href="' . esc_url($release_url) . '" target="_blank">Сторінка релізу GitHub</a>'
+            . '<div class="warn"><strong>Важливо:</strong> Якщо раніше встановлювали тестову збірку (<code>debug</code>) з прев’ю або іншим підписом і Android пише «Оновлення неможливо / додаток не встановлено» — спочатку видаліть старий TubeMute на ТВ/телефоні, а потім встановіть цей APK. Далі всі наступні релізи оновлюватимуться поверх без видалення.</div>'
+            . '</div>'
+            . '<div class="card">'
+            . '<h2>Спосіб 1: Завантаження в браузері ТВ / Downloader</h2>'
+            . '<p>Коротка адреса для вводу з пульта в ТВ-браузері або додатку <strong>Downloader</strong>:</p>'
+            . '<div class="urlbox">' . esc_html(preg_replace('#^https?://#i', '', $short_page)) . '</div>'
+            . '<p>Або пряме посилання на APK для Downloader:</p>'
+            . '<div class="urlbox">' . esc_html(preg_replace('#^https?://#i', '', $short_dl)) . '</div>'
+            . '</div>'
+            . '<div class="card">'
+            . '<h2>Спосіб 2: Встановлення з USB-флешки на телевізор</h2>'
+            . '<ol>'
+            . '<li>На комп’ютері або телефоні натисніть <strong>«Завантажити APK»</strong> вище та скопіюйте файл <code>.apk</code> у корінь USB-флешки (FAT32).</li>'
+            . '<li>Вставте флешку в USB-порт телевізора.</li>'
+            . '<li>Відкрийте на ТВ будь-який файловий менеджер (напр. <em>FX File Explorer</em>, <em>X-plore</em> або <em>Files</em> з Google Play), виберіть флешку, натисніть на <code>TubeMute-' . esc_html($version) . '.apk</code> та підтвердьте встановлення.</li>'
+            . '</ol>'
+            . '</div></div></body></html>';
+        exit;
+    }
+
+    private static function extract_promo_from_html($html, $default_cta = 'Детальніше') {
+        $html = (string)$html;
+        if (trim($html) === '') { return null; }
+        $url = '';
+        $cta = '';
+        if (preg_match('/<a\b[^>]*href\s*=\s*(["\'])(.*?)\1[^>]*>(.*?)<\/a>/is', $html, $m)) {
+            $url = esc_url_raw(html_entity_decode(trim($m[2]), ENT_QUOTES, 'UTF-8'));
+            $cta = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags($m[3])));
+        }
+        $clean_html = preg_replace('/<style\b[^>]*>.*?<\/style>/is', ' ', $html);
+        $clean_html = preg_replace('/<script\b[^>]*>.*?<\/script>/is', ' ', $clean_html);
+        $text = html_entity_decode(wp_strip_all_tags((string)$clean_html), ENT_QUOTES, 'UTF-8');
+        $text = trim((string)preg_replace('/\s+/u', ' ', $text));
+        if ($cta !== '' && $text !== '' && strpos($text, $cta) !== false && $text !== $cta) {
+            $without_cta = trim((string)preg_replace('/\s*' . preg_quote($cta, '/') . '\s*$/u', '', $text));
+            if ($without_cta !== '') { $text = $without_cta; }
+        }
+        if ($text === '') { return null; }
+        if (function_exists('mb_substr') && mb_strlen($text, 'UTF-8') > 140) {
+            $text = rtrim(mb_substr($text, 0, 137, 'UTF-8')) . '...';
+        }
+        if ($cta === '') { $cta = $default_cta; }
+        return [
+            'active' => true,
+            'text' => $text,
+            'url' => $url,
+            'cta' => $cta,
+        ];
+    }
+
+    private static function resolve_promo_block($settings) {
+        $empty = ['active' => false, 'text' => '', 'url' => '', 'cta' => '', 'source' => 'none'];
+        if (empty($settings['promo_enabled'])) { return $empty; }
+        $default_cta = sanitize_text_field((string)($settings['promo_cta'] ?? 'Детальніше')) ?: 'Детальніше';
+
+        if (!empty($settings['promo_use_uapm']) && function_exists('rest_do_request')) {
+            $slugs = array_values(array_unique(array_filter([
+                sanitize_key((string)($settings['promo_uapm_slug'] ?? 'tubemute-access-api')),
+                'tubemute-access-api',
+                'tubemute',
+            ])));
+            foreach ($slugs as $slug) {
+                $req = new WP_REST_Request('GET', '/uapm/v1/ad/' . $slug);
+                $resp = rest_do_request($req);
+                if ($resp instanceof WP_REST_Response && (int)$resp->get_status() === 200) {
+                    $uapm_data = $resp->get_data();
+                    $uapm_data = apply_filters('tubemute_uapm_ad_data', $uapm_data, $slug);
+                    if (is_array($uapm_data)) {
+                        $explicitly_inactive = array_key_exists('active', $uapm_data) && !$uapm_data['active'];
+                        if (!$explicitly_inactive) {
+                            $title = trim(sanitize_text_field((string)($uapm_data['title'] ?? ($uapm_data['text'] ?? ''))));
+                            $url = esc_url_raw((string)($uapm_data['url'] ?? ($uapm_data['link'] ?? '')));
+                            $cta = sanitize_text_field((string)($uapm_data['cta'] ?? ($uapm_data['button_text'] ?? $default_cta))) ?: $default_cta;
+                            if ($title !== '') {
+                                return ['active' => true, 'text' => $title, 'url' => $url, 'cta' => $cta, 'source' => 'uapm'];
+                            }
+                            if (!empty($uapm_data['html'])) {
+                                $parsed = self::extract_promo_from_html($uapm_data['html'], $default_cta);
+                                if ($parsed !== null) {
+                                    if ($url !== '' && empty($parsed['url'])) { $parsed['url'] = $url; }
+                                    $parsed['source'] = 'uapm';
+                                    return $parsed;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $manual_title = trim(sanitize_text_field((string)($settings['promo_title'] ?? '')));
+        if ($manual_title !== '') {
+            return [
+                'active' => true,
+                'text' => $manual_title,
+                'url' => esc_url_raw((string)($settings['promo_url'] ?? '')),
+                'cta' => $default_cta,
+                'source' => 'tubemute',
+            ];
+        }
+        return $empty;
     }
 
     private static function json_input(WP_REST_Request $request) {
@@ -225,16 +386,17 @@ final class TubeMute {
         $settings = self::settings();
         $payment_url = esc_url_raw($settings['payment_url']);
         $price_text = (string)($settings['pro_price_text'] ?? '');
+        $promo = self::resolve_promo_block($settings);
         $now = time();
 
         if ($user['status'] === 'blocked') {
-            return rest_ensure_response(['status' => 'blocked', 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION]);
+            return rest_ensure_response(['status' => 'blocked', 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION, 'promo' => ['active' => false]]);
         }
         if ((int)$user['lifetime'] === 1 || self::is_whitelisted_email($email, $settings)) {
-            return rest_ensure_response(['status' => 'licensed', 'until' => 'LIFETIME', 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION]);
+            return rest_ensure_response(['status' => 'licensed', 'until' => 'LIFETIME', 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION, 'promo' => $promo]);
         }
         if (!empty($user['access_until']) && self::timestamp($user['access_until']) > $now) {
-            return rest_ensure_response(['status' => 'licensed', 'until' => gmdate('Y-m-d', self::timestamp($user['access_until'])), 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION]);
+            return rest_ensure_response(['status' => 'licensed', 'until' => gmdate('Y-m-d', self::timestamp($user['access_until'])), 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION, 'promo' => $promo]);
         }
         $trial_until = self::timestamp($user['trial_until']);
         $remaining = $trial_until - $now;
@@ -255,7 +417,8 @@ final class TubeMute {
                 'show_reminder' => $notice,
                 'payment_url' => $payment_url,
                 'price_text' => $price_text,
-                'plugin_version' => self::VERSION
+                'plugin_version' => self::VERSION,
+                'promo' => $promo,
             ]);
         }
         if (!(int)$user['expired_notice_sent']) {
@@ -264,7 +427,7 @@ final class TubeMute {
             global $wpdb;
             $wpdb->update(self::table(self::TABLE), ['expired_notice_sent' => 1, 'updated_at' => self::now_mysql()], ['id' => (int)$user['id']]);
         }
-        return rest_ensure_response(['status' => 'expired', 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION]);
+        return rest_ensure_response(['status' => 'expired', 'payment_url' => $payment_url, 'price_text' => $price_text, 'plugin_version' => self::VERSION, 'promo' => $promo]);
     }
 
     public static function webhook(WP_REST_Request $request) {
@@ -419,19 +582,31 @@ final class TubeMute {
         $version = ltrim(trim((string)$json['tag_name']), 'vV');
         $apk_url = '';
         $apk_name = '';
+        $fallback_apk_url = '';
+        $fallback_apk_name = '';
         $plugin_zip_url = '';
         if (!empty($json['assets']) && is_array($json['assets'])) {
             foreach ($json['assets'] as $asset) {
                 $name = (string)($asset['name'] ?? '');
                 $dl = (string)($asset['browser_download_url'] ?? '');
                 if (!$dl) { continue; }
-                if (strtolower($name) === 'tubemute-wp-plugin.zip') {
+                $lower = strtolower($name);
+                if ($lower === 'tubemute-wp-plugin.zip') {
                     $plugin_zip_url = $dl;
-                } elseif (substr(strtolower($name), -4) === '.apk' && !$apk_url) {
-                    $apk_url = $dl;
-                    $apk_name = $name;
+                } elseif (substr($lower, -4) === '.apk') {
+                    if ($lower !== 'tubemute-latest.apk' && !$apk_url) {
+                        $apk_url = $dl;
+                        $apk_name = $name;
+                    } elseif (!$fallback_apk_url) {
+                        $fallback_apk_url = $dl;
+                        $fallback_apk_name = $name;
+                    }
                 }
             }
+        }
+        if (!$apk_url && $fallback_apk_url) {
+            $apk_url = $fallback_apk_url;
+            $apk_name = $fallback_apk_name;
         }
         $data = [
             'version' => $version,
@@ -559,6 +734,12 @@ final class TubeMute {
             $settings['freemius_secret'] = sanitize_text_field(wp_unslash($_POST['freemius_secret'] ?? ''));
             $settings['freemius_product_id'] = sanitize_text_field(wp_unslash($_POST['freemius_product_id'] ?? ''));
             $settings['freemius_plan_id'] = sanitize_text_field(wp_unslash($_POST['freemius_plan_id'] ?? ''));
+            $settings['promo_enabled'] = !empty($_POST['promo_enabled']) ? 1 : 0;
+            $settings['promo_use_uapm'] = !empty($_POST['promo_use_uapm']) ? 1 : 0;
+            $settings['promo_uapm_slug'] = sanitize_key(wp_unslash($_POST['promo_uapm_slug'] ?? 'tubemute-access-api')) ?: 'tubemute-access-api';
+            $settings['promo_title'] = sanitize_text_field(wp_unslash($_POST['promo_title'] ?? ''));
+            $settings['promo_url'] = esc_url_raw(wp_unslash($_POST['promo_url'] ?? ''));
+            $settings['promo_cta'] = sanitize_text_field(wp_unslash($_POST['promo_cta'] ?? 'Детальніше')) ?: 'Детальніше';
             update_option(self::OPT, $settings, false);
             echo '<div class="notice notice-success"><p>Налаштування збережено.</p></div>';
         }
@@ -630,7 +811,14 @@ final class TubeMute {
         if (!empty($release['apk_url'])) {
             echo '<a class="button" href="' . esc_url($release['apk_url']) . '" target="_blank">Завантажити ' . esc_html($release['apk_name'] ?: 'APK') . '</a>';
         }
-        echo '</p></div>';
+        echo '</p>';
+        $promo_preview = self::resolve_promo_block($settings);
+        $short_tm_url = home_url('/tm');
+        $short_apk_url = home_url('/tm-apk');
+        echo '<p style="margin:10px 0 0;font-size:13px;color:#334155;">'
+            . '<strong>Зручна сторінка завантаження (ТВ-браузер / USB):</strong> <a href="' . esc_url($short_tm_url) . '" target="_blank"><code>' . esc_html($short_tm_url) . '</code></a>'
+            . ' &middot; <strong>Прямий редірект на APK (Downloader):</strong> <code>' . esc_html($short_apk_url) . '</code></p>';
+        echo '</div>';
         echo '<h2>Налаштування</h2><form method="post">';
         wp_nonce_field('tm_settings');
         echo '<table class="form-table"><tr><th>Тестовий період, днів</th><td><input type="number" min="1" max="365" name="trial_days" value="'.esc_attr($settings['trial_days']).'"></td></tr>';
@@ -644,7 +832,19 @@ final class TubeMute {
         echo '<tr><th>Секрет webhook</th><td><input type="password" class="regular-text" name="webhook_secret" value="'.esc_attr($settings['webhook_secret']).'" autocomplete="new-password"><p class="description">Для власного платіжного webhook із заголовком X-TubeMute-Secret.</p></td></tr>';
         echo '<tr><th>Freemius Secret Key</th><td><input type="password" class="regular-text" name="freemius_secret" value="'.esc_attr($settings['freemius_secret']).'" autocomplete="new-password"></td></tr>';
         echo '<tr><th>Freemius Product ID</th><td><input type="text" name="freemius_product_id" value="'.esc_attr($settings['freemius_product_id']).'"></td></tr>';
-        echo '<tr><th>Freemius Plan ID (необов’язково)</th><td><input type="text" name="freemius_plan_id" value="'.esc_attr($settings['freemius_plan_id']).'"></td></tr></table>';
+        echo '<tr><th>Freemius Plan ID (необов’язково)</th><td><input type="text" name="freemius_plan_id" value="'.esc_attr($settings['freemius_plan_id']).'"></td></tr>';
+        echo '<tr><th colspan="2"><h3 style="margin:8px 0 0;">Рекламний / промо-блок у додатку (UA Project Manager)</h3></th></tr>';
+        echo '<tr><th>Показувати промо-блок</th><td><label><input type="checkbox" name="promo_enabled" value="1" '.checked(1, (int)$settings['promo_enabled'], false).'> Увімкнути передачу промо-блоку в додаток</label></td></tr>';
+        echo '<tr><th>UA Project Manager</th><td><label><input type="checkbox" name="promo_use_uapm" value="1" '.checked(1, (int)$settings['promo_use_uapm'], false).'> Автоматично підтягувати рекламний блок із <code>/wp-json/uapm/v1/ad/{slug}</code></label><p class="description">Slug проєкту: <input type="text" name="promo_uapm_slug" value="'.esc_attr($settings['promo_uapm_slug']).'" style="width:220px"> (за замовчуванням <code>tubemute-access-api</code>).</p></td></tr>';
+        echo '<tr><th>Резервний текст банера</th><td><input type="text" class="large-text" name="promo_title" value="'.esc_attr($settings['promo_title']).'" placeholder="Використовується, якщо в UA Project Manager реклама вимкнена"></td></tr>';
+        echo '<tr><th>Резервне посилання</th><td><input type="url" class="large-text" name="promo_url" value="'.esc_attr($settings['promo_url']).'" placeholder="https://uaserver.pp.ua/..."></td></tr>';
+        echo '<tr><th>Текст кнопки</th><td><input type="text" class="regular-text" name="promo_cta" value="'.esc_attr($settings['promo_cta']).'">';
+        if (!empty($promo_preview['active'])) {
+            echo '<p class="description" style="color:#15803d;"><strong>Зараз активно (' . esc_html($promo_preview['source']) . '):</strong> ' . esc_html($promo_preview['text']) . ($promo_preview['url'] ? ' — ' . esc_html($promo_preview['url']) : '') . '</p>';
+        } else {
+            echo '<p class="description">Зараз промо-блок вимкнено або в UA Project Manager (<code>tubemute-access-api</code>) порожньо.</p>';
+        }
+        echo '</td></tr></table>';
         submit_button('Зберегти налаштування', 'primary', 'tm_save_settings');
         echo '</form><p><strong>Webhook URL:</strong> <code>'.esc_html($webhook_url).'</code></p>';
         echo '<hr><h2>Додати або змінити користувача</h2><form method="post">';

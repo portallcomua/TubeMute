@@ -1,0 +1,16 @@
+.gradle/
+.kotlin/
+.aistudio/
+.build-outputs/
+app/build/
+build/
+node_modules/
+.tubemute-data.json
+debug.keystore
+debug.keystore.base64
+*.keystore
+*.jks
+*.apk
+*.zip
+local.properties
+public/

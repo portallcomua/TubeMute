@@ -1,0 +1,12 @@
+{
+  "name": "tubemute",
+  "version": "2.4.5",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "build": "echo 'Android Gradle project built via compile_applet'",
+    "lint": "echo 'Android Gradle project linted via lint_applet'"
+  }
+}

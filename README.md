@@ -1,6 +1,31 @@
-# TubeMute 2.4.2
+# TubeMute 2.4.5
 
 TubeMute is an Android TV / Google TV / Android application with server-managed access, GitHub Releases updates, ad-free YouTube & external video browsing on smartphones, and offline MP4 saving.
+
+## What's New in 2.4.5
+
+- **Reliable Update Flow + Easy TV Browser / USB Install (`2.4.5` / `versionCode 38`)**:
+  - Filters out Android TV system stubs (`frameworkpackagestubs`) when launching update URLs so TVs without a real browser show a clear install guide instead of "update impossible".
+  - Detects debug vs release builds in the update dialog and adds a **Download page / USB** option pointing to the short 17-character link `uaserver.pp.ua/tm` (served directly by the WordPress plugin with one-click APK download and USB flash instructions).
+- **Zero-Stall / Zero-Flash YouTube Pre-Roll Ad Guard**:
+  - Hooks `window.ytInitialPlayerResponse` via `Object.defineProperty`, deep-strips ad keys (`adPlacements`, `playerAds`, `adSlots`, `playerAdParams`) up to depth 4, returns valid `{}` JSON (`application/json`, HTTP 200) for `/youtubei/v1/player/ad_break` and `/get_midroll_info`, and jumps `.ad-showing` pre-rolls directly toward the end at `1x` speed on TV without a 3–5s black stall or end-of-ad frame flash.
+- **WordPress UA Project Manager Promo Block Integration**:
+  - `tubemute-access-api.php` (`v2.4.5`) reads active promo ads from **UA Project Manager** (`/wp-json/uapm/v1/ad/tubemute-access-api`, with manual fallback in TubeMute WP Settings) and includes them in `/wp-json/tubemute/v1/check` for an unobtrusive dismissible banner in the app.
+
+## What's New in 2.4.4
+
+- **Slow-Server Timeout Fix & Instant Cached Launch (`2.4.4` / `versionCode 37`)**:
+  - Increased `/wp-json/tubemute/v1/check` read timeout from 15s to 45s with automatic retry and `Connection: close` so slower WordPress host responses (18–26s) succeed cleanly without throwing `timeout`.
+  - Added 7-day verified access cache for active PRO/trial accounts: repeat launches open YouTube immediately while re-verifying in the background, preventing blocking `timeout` dialogs when internet is working.
+
+## What's New in 2.4.3
+
+- **Snappy TV Remote + Zero-Lag Ad Stripping (`2.4.3` / `versionCode 36`)**:
+  - Removed the heavy `MutationObserver` on DOM class mutations and switched fallback detection to an O(1) `getElementsByClassName` check so TV remote navigation stays 100% responsive.
+  - Added O(1) `JSON.parse` interception to strip `adPlacements`, `playerAds`, and `adSlots` from start-of-video, mid-roll, and end-of-video YouTube payloads before playback starts.
+  - Made the top-right TV badge non-focusable (`isFocusable = false`) so D-Pad focus stays inside YouTube TV.
+- **TV Update Fallback When No Browser Is Installed**:
+  - Instead of failing with "No app can handle this action", shows a helpful TV dialog with the release link and a direct **Open Google Play** button to install a TV browser / Downloader.
 
 ## What's New in 2.4.2
 
