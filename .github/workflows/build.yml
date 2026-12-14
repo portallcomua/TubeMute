@@ -75,24 +75,10 @@ jobs:
             TubeMute-latest.apk
             tubemute-wp-plugin.zip
 
-      - name: Check if GitHub Release for tag exists
-        id: relcheck
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="v${{ steps.meta.outputs.version }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || ((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.relcheck.outputs.exists == 'false')
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.meta.outputs.version }}
-          name: v${{ steps.meta.outputs.version }}
           files: |
             TubeMute-${{ steps.meta.outputs.version }}.apk
             TubeMute-latest.apk
