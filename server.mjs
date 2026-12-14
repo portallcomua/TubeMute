@@ -9,7 +9,7 @@ const PORT = Number(process.env.DEFAULT_APP_PORT || 3000);
 const HOST = '0.0.0.0';
 const ROOT = process.cwd();
 const DATA_FILE = path.join(ROOT, '.tubemute-data.json');
-const GITHUB_ZIP_PATH = path.join(os.tmpdir(), 'tubemute-github-2.4.5.zip');
+const GITHUB_ZIP_PATH = path.join(os.tmpdir(), 'tubemute-github-2.4.6.zip');
 const WP_PLUGIN_ZIP_PATH = path.join(os.tmpdir(), 'tubemute-wp-plugin.zip');
 const GITHUB_REPO_FILES = [
   '.gitignore',
@@ -153,7 +153,7 @@ const HTML_PAGE = `<!doctype html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TubeMute v2.4.5 — APK, WordPress плагін &amp; Налаштування</title>
+  <title>TubeMute v2.4.6 — APK, WordPress плагін &amp; Налаштування</title>
   <style>
     :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { margin: 0; background: #f8fafc; color: #0f172a; }
@@ -186,17 +186,17 @@ const HTML_PAGE = `<!doctype html>
   <header>
     <div class="brand">TubeMute</div>
     <div class="nav">
-      <button id="tabOverview" class="active" type="button" onclick="showTab('overview')">Збірка v2.4.5</button>
+      <button id="tabOverview" class="active" type="button" onclick="showTab('overview')">Збірка v2.4.6</button>
       <button id="tabSettings" type="button" onclick="showTab('settings')">Налаштування та Тест</button>
     </div>
-    <div class="meta">com.custom.reklamoid &middot; v2.4.5 (code 38) &middot; plugin 2.4.5</div>
+    <div class="meta">com.custom.reklamoid &middot; v2.4.6 (code 39) &middot; plugin 2.4.6</div>
   </header>
 
   <main>
     <div id="viewOverview">
       <section class="card">
-        <h2>Збірка TubeMute v2.4.5 (Android / Android TV + WordPress плагін)</h2>
-        <p>Покращено оновлення на ТВ/смартфоні та додано коротку сторінку завантаження <code>uaserver.pp.ua/tm</code> для ТВ-браузера й USB-флешки; прибрано чорний екран і миготіння кінця реклами на старті відео; інтегровано рекламний/промо-блок із UA Project Manager.</p>
+        <h2>Збірка TubeMute v2.4.6 (Android / Android TV + WordPress плагін)</h2>
+        <p>Додано простий вхід у YouTube на телевізорі: панель-помічник на сторінці Google (автозаповнення email, зручне введення пароля без блокування клавіатурою та кнопка «Далі» для пульта) і швидка підказка для входу з телефону через QR-код (<code>youtube.com/activate</code>).</p>
         <div class="row" id="apkStatus">Перевірка файлів...</div>
       </section>
     </div>
@@ -243,13 +243,13 @@ const HTML_PAGE = `<!doctype html>
       const apkBox = document.getElementById('apkStatus');
       const items = [];
       if (data.wpZipExists) {
-        items.push('<a href="/tubemute-wp-plugin.zip" style="text-decoration:none;"><button type="button" class="accent">Завантажити tubemute-wp-plugin.zip v2.4.5 (' + data.wpZipSizeKb + ' KB)</button></a>');
+        items.push('<a href="/tubemute-wp-plugin.zip" style="text-decoration:none;"><button type="button" class="accent">Завантажити tubemute-wp-plugin.zip v2.4.6 (' + data.wpZipSizeKb + ' KB)</button></a>');
       }
       if (data.zipExists) {
-        items.push('<a href="/tubemute-github-2.4.5.zip" style="text-decoration:none;"><button type="button" class="primary">Завантажити tubemute-github-2.4.5.zip (' + data.zipSizeKb + ' KB)</button></a>');
+        items.push('<a href="/tubemute-github-2.4.6.zip" style="text-decoration:none;"><button type="button" class="primary">Завантажити tubemute-github-2.4.6.zip (' + data.zipSizeKb + ' KB)</button></a>');
       }
       if (data.apkExists) {
-        items.push('<a href="/tubemute-2.4.5-debug.apk" style="text-decoration:none;"><button type="button" class="secondary">Завантажити tubemute-2.4.5-debug.apk (' + data.apkSizeKb + ' KB)</button></a>');
+        items.push('<a href="/tubemute-2.4.6-debug.apk" style="text-decoration:none;"><button type="button" class="secondary">Завантажити tubemute-2.4.6-debug.apk (' + data.apkSizeKb + ' KB)</button></a>');
       }
       if (items.length) {
         apkBox.innerHTML = items.join('');
@@ -317,7 +317,8 @@ const server = http.createServer(async (req, res) => {
 
   if (
     (req.method === 'GET' || req.method === 'HEAD') &&
-    (urlPath === '/tubemute-2.4.5-debug.apk' ||
+    (urlPath === '/tubemute-2.4.6-debug.apk' ||
+      urlPath === '/tubemute-2.4.5-debug.apk' ||
       urlPath === '/tubemute-2.4.4-debug.apk' ||
       urlPath === '/tubemute-2.4.3-debug.apk' ||
       urlPath === '/tubemute-2.4.2-debug.apk' ||
@@ -348,7 +349,7 @@ const server = http.createServer(async (req, res) => {
     const stat = fs.statSync(found);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': 'attachment; filename="tubemute-2.4.5-debug.apk"',
+      'Content-Disposition': 'attachment; filename="tubemute-2.4.6-debug.apk"',
       'Content-Length': String(stat.size),
     });
     if (req.method === 'HEAD') {
@@ -361,7 +362,8 @@ const server = http.createServer(async (req, res) => {
 
   if (
     (req.method === 'GET' || req.method === 'HEAD') &&
-    (urlPath === '/tubemute-github-2.4.5.zip' ||
+    (urlPath === '/tubemute-github-2.4.6.zip' ||
+      urlPath === '/tubemute-github-2.4.5.zip' ||
       urlPath === '/tubemute-github-2.4.4.zip' ||
       urlPath === '/tubemute-github-2.4.3.zip' ||
       urlPath === '/tubemute-github-2.4.2.zip' ||
@@ -388,7 +390,7 @@ const server = http.createServer(async (req, res) => {
     const stat = fs.statSync(zipFile);
     res.writeHead(200, {
       'Content-Type': 'application/zip',
-      'Content-Disposition': 'attachment; filename="tubemute-github-2.4.5.zip"',
+      'Content-Disposition': 'attachment; filename="tubemute-github-2.4.6.zip"',
       'Content-Length': String(stat.size),
     });
     if (req.method === 'HEAD') {
@@ -530,5 +532,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`TubeMute dev server v2.4.5 listening on http://${HOST}:${PORT}`);
+  console.log(`TubeMute dev server v2.4.6 listening on http://${HOST}:${PORT}`);
 });

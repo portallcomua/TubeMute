@@ -1,6 +1,12 @@
-# TubeMute 2.4.5
+# TubeMute 2.4.6
 
 TubeMute is an Android TV / Google TV / Android application with server-managed access, GitHub Releases updates, ad-free YouTube & external video browsing on smartphones, and offline MP4 saving.
+
+## What's New in 2.4.6
+
+- **Effortless YouTube TV Sign-In (`2.4.6` / `versionCode 39`)**:
+  - Adds a TV D-Pad **Google Login Helper Bar** at the top of `accounts.google.com` pages on Android TV: auto-detects email, password, or verification code steps, pre-fills the user's saved Google email in 1 click, inserts credentials cleanly into Google's form, and triggers **Next** automatically without the TV soft keyboard covering the page.
+  - Adds a **Phone QR / Code** button and **Settings → Sign in to YouTube (TV helper)** option with step-by-step guidance for scanning the YouTube TV QR code or confirming at `youtube.com/activate`.
 
 ## What's New in 2.4.5
 

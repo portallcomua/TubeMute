@@ -86,4 +86,20 @@
     <string name="btn_download_page">Download page / USB</string>
     <string name="update_debug_signature_warning">\n\nNote: this is a test (debug) build. If Android says update failed, uninstall this version first and install the new APK cleanly.</string>
     <string name="promo_default_cta">Learn more</string>
+    <string name="tv_auth_btn_input_email">⌨ Enter Email</string>
+    <string name="tv_auth_btn_input_password">⌨ Enter Password</string>
+    <string name="tv_auth_btn_input_text">⌨ Enter Code / Text</string>
+    <string name="tv_auth_btn_next">➡ Press Next</string>
+    <string name="tv_auth_btn_qr">📱 Phone QR / Code</string>
+    <string name="tv_auth_input_title_email">Google Email</string>
+    <string name="tv_auth_input_title_password">Google Password</string>
+    <string name="tv_auth_input_title_text">Enter Code or Text</string>
+    <string name="tv_auth_btn_fill_next">Fill &amp; Next</string>
+    <string name="tv_auth_btn_fill_only">Fill only</string>
+    <string name="tv_auth_no_input_found">No active input field detected on this step. Try "Press Next" or "Phone QR / Code".</string>
+    <string name="tv_auth_qr_guide_title">Easy sign-in from your phone</string>
+    <string name="tv_auth_qr_guide_message">On TV, the "Sign in with phone" Wi-Fi button is unavailable in browser mode.\n\nInstead, use the QR code on the right side of the TV screen:\n1. Open the Camera app on your phone and scan the QR code (or go to youtube.com/activate on your phone).\n2. Enter the code shown under the QR code on TV and confirm with your Google account.</string>
+    <string name="settings_youtube_signin">Sign in to YouTube (TV helper)</string>
+    <string name="tv_signin_method_qr">Sign in from phone (QR code / youtube.com/activate)</string>
+    <string name="tv_signin_method_remote">Sign in with remote (Google login helper)</string>
 </resources>

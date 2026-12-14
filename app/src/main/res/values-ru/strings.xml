@@ -86,4 +86,20 @@
     <string name="btn_download_page">Страница / USB</string>
     <string name="update_debug_signature_warning">\n\nВнимание: установлена тестовая (debug) сборка. Если при обновлении возникнет ошибка, сначала удалите эту версию и установите новый APK заново.</string>
     <string name="promo_default_cta">Подробнее</string>
+    <string name="tv_auth_btn_input_email">⌨ Ввести Email</string>
+    <string name="tv_auth_btn_input_password">⌨ Ввести пароль</string>
+    <string name="tv_auth_btn_input_text">⌨ Ввести код / текст</string>
+    <string name="tv_auth_btn_next">➡ Нажать «Далее»</string>
+    <string name="tv_auth_btn_qr">📱 Вход с телефона (QR)</string>
+    <string name="tv_auth_input_title_email">Email для входа в Google</string>
+    <string name="tv_auth_input_title_password">Пароль от Google</string>
+    <string name="tv_auth_input_title_text">Введите код или текст</string>
+    <string name="tv_auth_btn_fill_next">Вставить и Далее</string>
+    <string name="tv_auth_btn_fill_only">Только вставить</string>
+    <string name="tv_auth_no_input_found">На этом шаге поле ввода не найдено. Попробуйте «Нажать “Далее”» или «Вход с телефона (QR)».</string>
+    <string name="tv_auth_qr_guide_title">Простой вход с телефона</string>
+    <string name="tv_auth_qr_guide_message">Кнопка «Войти с телефона» по Wi-Fi не работает в режиме браузера ТВ.\n\nСамый простой способ без пульта — через QR-код справа на экране телевизора:\n1. Откройте камеру на телефоне и наведите на QR-код справа (или откройте с телефона youtube.com/activate).\n2. Введите код из правой части экрана ТВ и подтвердите вход в своём Google-аккаунте.</string>
+    <string name="settings_youtube_signin">Войти в YouTube (простой вход)</string>
+    <string name="tv_signin_method_qr">Войти с телефона (QR-код / youtube.com/activate)</string>
+    <string name="tv_signin_method_remote">Войти через Google с пульта (с помощником)</string>
 </resources>

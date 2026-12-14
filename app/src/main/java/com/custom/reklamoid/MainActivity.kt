@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,6 +27,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -157,6 +159,13 @@ class MainActivity : Activity() {
     private var currentPromoCta = ""
     private var promoBannerView: LinearLayout? = null
     private var promoDismissedThisSession = false
+    private var tvSettingsBadge: TextView? = null
+    private var tvAuthHelperBar: LinearLayout? = null
+    private var tvAuthInputBtn: TextView? = null
+    private var tvAuthNextBtn: TextView? = null
+    private var tvAuthQrBtn: TextView? = null
+    private var tvAuthDetectedStep = "email"
+    private var tvAuthScanRunnable: Runnable? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var previousSystemUiVisibility = 0
@@ -199,9 +208,9 @@ class MainActivity : Activity() {
     private val appVersionName: String
         get() = try {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.5"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.6"
         } catch (_: Exception) {
-            "2.4.5"
+            "2.4.6"
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -912,6 +921,8 @@ class MainActivity : Activity() {
                     }
                 )
             }
+        } else {
+            entries.add(getString(R.string.settings_youtube_signin) to { showTvYouTubeSignInChooserDialog() })
         }
         entries.add(getString(R.string.settings_test_access) to { checkAccess() })
         entries.add(getString(R.string.settings_check_updates) to { checkForUpdates(manual = true) })
@@ -1336,6 +1347,396 @@ class MainActivity : Activity() {
         return bar
     }
 
+    private fun createTvAuthButtonBg(baseColor: Int, focusedColor: Int): StateListDrawable {
+        val density = resources.displayMetrics.density
+        val radius = 10f * density
+        val focusedDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(focusedColor)
+            setStroke((2 * density).toInt(), Color.WHITE)
+        }
+        val normalDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(baseColor)
+            setStroke((1 * density).toInt(), Color.argb(100, 255, 255, 255))
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focusedDrawable)
+            addState(intArrayOf(android.R.attr.state_pressed), focusedDrawable)
+            addState(intArrayOf(), normalDrawable)
+        }
+    }
+
+    private fun createTvAuthHelperBar(): LinearLayout {
+        val density = resources.displayMetrics.density
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.rgb(15, 23, 42))
+            setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        fun makeBtn(label: String, baseColor: Int, focusedColor: Int): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isFocusable = true
+                isFocusableInTouchMode = false
+                isClickable = true
+                background = createTvAuthButtonBg(baseColor, focusedColor)
+                setPadding((16 * density).toInt(), (9 * density).toInt(), (16 * density).toInt(), (9 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = (6 * density).toInt()
+                    marginEnd = (6 * density).toInt()
+                }
+            }
+        }
+
+        val inputBtn = makeBtn(
+            getString(R.string.tv_auth_btn_input_email),
+            Color.rgb(30, 64, 175),
+            Color.rgb(37, 99, 235)
+        ).apply {
+            setOnClickListener { showTvAuthInputDialog() }
+        }
+        val nextBtn = makeBtn(
+            getString(R.string.tv_auth_btn_next),
+            Color.rgb(21, 128, 61),
+            Color.rgb(22, 163, 74)
+        ).apply {
+            setOnClickListener { clickGoogleAuthNextButton() }
+        }
+        val qrBtn = makeBtn(
+            getString(R.string.tv_auth_btn_qr),
+            Color.rgb(51, 65, 85),
+            Color.rgb(225, 29, 72)
+        ).apply {
+            setOnClickListener { openTvQrSignInScreen() }
+        }
+
+        tvAuthInputBtn = inputBtn
+        tvAuthNextBtn = nextBtn
+        tvAuthQrBtn = qrBtn
+        bar.addView(inputBtn)
+        bar.addView(nextBtn)
+        bar.addView(qrBtn)
+        return bar
+    }
+
+    private fun openTvQrSignInScreen() {
+        val player = webView
+        var wentBackToYouTube = false
+        if (player != null) {
+            val list = player.copyBackForwardList()
+            val idx = list.currentIndex
+            for (i in idx - 1 downTo 0) {
+                val u = list.getItemAtIndex(i)?.url.orEmpty()
+                if (isYouTubeHost(u)) {
+                    player.goBackOrForward(i - idx)
+                    wentBackToYouTube = true
+                    break
+                }
+            }
+        }
+        if (!wentBackToYouTube) {
+            openUrlInWebView("https://www.youtube.com/tv#/z/signin", customBrowsing = false)
+        }
+        mainHandler.postDelayed({
+            if (!isFinishing) showTvQrSignInGuideDialog()
+        }, 450L)
+    }
+
+    private fun updateTvAuthHelperVisibility(url: String?) {
+        val bar = tvAuthHelperBar ?: return
+        if (isSmartphoneDevice()) {
+            bar.visibility = View.GONE
+            return
+        }
+        val show = isGoogleAuthUrl(url)
+        val wasVisible = bar.visibility == View.VISIBLE
+        bar.visibility = if (show) View.VISIBLE else View.GONE
+        tvSettingsBadge?.visibility = if (show) View.GONE else View.VISIBLE
+        if (show) {
+            promoBannerView?.visibility = View.GONE
+            if (!wasVisible) {
+                scheduleTvAuthStepRefresh(autoFocus = true)
+            }
+        } else {
+            tvAuthScanRunnable?.let { mainHandler.removeCallbacks(it) }
+            tvAuthScanRunnable = null
+            if (promoBannerView != null && currentPromoActive && !promoDismissedThisSession) {
+                promoBannerView?.visibility = View.VISIBLE
+            }
+            if (wasVisible) {
+                webView?.requestFocus()
+            }
+        }
+    }
+
+    private fun scheduleTvAuthStepRefresh(autoFocus: Boolean) {
+        if (isSmartphoneDevice()) return
+        tvAuthScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (!isFinishing && isGoogleAuthUrl(currentWebUrl)) {
+                refreshTvAuthStepFromDom(autoFocus)
+            }
+        }
+        tvAuthScanRunnable = r
+        mainHandler.postDelayed(r, 350L)
+        mainHandler.postDelayed({
+            if (!isFinishing && isGoogleAuthUrl(currentWebUrl)) {
+                refreshTvAuthStepFromDom(false)
+            }
+        }, 1150L)
+    }
+
+    private fun refreshTvAuthStepFromDom(autoFocus: Boolean) {
+        val player = webView ?: return
+        if (isSmartphoneDevice() || !isGoogleAuthUrl(currentWebUrl)) return
+        val js = """
+            (function() {
+              var inputs = document.querySelectorAll('input:not([type="hidden"]):not([disabled])');
+              for (var i = 0; i < inputs.length; i++) {
+                var el = inputs[i];
+                var r = el.getBoundingClientRect();
+                var cs = window.getComputedStyle(el);
+                if (r.width > 10 && r.height > 10 && cs.display !== 'none' && cs.visibility !== 'hidden') {
+                  var t = (el.type || '').toLowerCase();
+                  var n = (el.name || '').toLowerCase();
+                  var id = (el.id || '').toLowerCase();
+                  var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                  if (t === 'password' || n === 'password' || n === 'passwd' || ac.indexOf('password') !== -1) return 'password';
+                  if (t === 'email' || id === 'identifierid' || n === 'identifier' || n === 'email' || ac === 'username') return 'email';
+                  return 'text';
+                }
+              }
+              return 'none';
+            })();
+        """.trimIndent()
+        player.evaluateJavascript(js) { raw ->
+            if (isFinishing || !isGoogleAuthUrl(currentWebUrl)) return@evaluateJavascript
+            val step = raw?.trim()?.trim('"').orEmpty().ifBlank { "none" }
+            tvAuthDetectedStep = step
+            tvAuthInputBtn?.apply {
+                text = when (step) {
+                    "password" -> getString(R.string.tv_auth_btn_input_password)
+                    "text" -> getString(R.string.tv_auth_btn_input_text)
+                    else -> getString(R.string.tv_auth_btn_input_email)
+                }
+                alpha = if (step == "none") 0.65f else 1f
+            }
+            if (autoFocus && tvAuthHelperBar?.visibility == View.VISIBLE) {
+                player.evaluateJavascript(
+                    "(function(){if(document.activeElement&&document.activeElement.tagName==='INPUT'&&document.activeElement.blur){document.activeElement.blur();}})();",
+                    null
+                )
+                if (step == "none") {
+                    tvAuthNextBtn?.requestFocus()
+                } else {
+                    tvAuthInputBtn?.requestFocus()
+                }
+            }
+        }
+    }
+
+    private fun showTvAuthInputDialog() {
+        val step = tvAuthDetectedStep
+        val isPassword = step == "password"
+        val isEmail = step == "email" || step == "none"
+
+        val titleRes = when (step) {
+            "password" -> R.string.tv_auth_input_title_password
+            "text" -> R.string.tv_auth_input_title_text
+            else -> R.string.tv_auth_input_title_email
+        }
+
+        val input = EditText(this).apply {
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            isFocusable = true
+            isFocusableInTouchMode = true
+            inputType = when {
+                isPassword -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                isEmail -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                else -> InputType.TYPE_CLASS_TEXT
+            }
+            if (isEmail && currentEmail.isNotBlank() && !currentEmail.endsWith(GUEST_DOMAIN)) {
+                setText(currentEmail)
+                setSelection(currentEmail.length)
+            } else {
+                hint = if (isEmail) getString(R.string.reg_hint) else ""
+            }
+        }
+
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (8 * density).toInt(), pad, 0)
+            addView(input)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(titleRes)
+            .setView(wrapper)
+            .setPositiveButton(R.string.tv_auth_btn_fill_next) { _, _ ->
+                fillGoogleAuthInput(input.text.toString(), submitNext = true)
+            }
+            .setNeutralButton(R.string.tv_auth_btn_fill_only) { _, _ ->
+                fillGoogleAuthInput(input.text.toString(), submitNext = false)
+            }
+            .setNegativeButton(R.string.btn_close, null)
+            .create()
+
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                val value = input.text.toString()
+                dialog.dismiss()
+                fillGoogleAuthInput(value, submitNext = true)
+                true
+            } else {
+                false
+            }
+        }
+
+        dialog.show()
+        input.requestFocus()
+    }
+
+    private fun fillGoogleAuthInput(rawValue: String, submitNext: Boolean) {
+        val player = webView ?: return
+        val quoted = JSONObject.quote(rawValue)
+        val submitFlag = if (submitNext) "true" else "false"
+        val js = """
+            (function() {
+              var val = $quoted;
+              var submitAfter = $submitFlag;
+              var inputs = document.querySelectorAll('input:not([type="hidden"]):not([disabled])');
+              var target = null;
+              for (var i = 0; i < inputs.length; i++) {
+                var el = inputs[i];
+                var r = el.getBoundingClientRect();
+                var cs = window.getComputedStyle(el);
+                if (r.width > 10 && r.height > 10 && cs.display !== 'none' && cs.visibility !== 'hidden') {
+                  target = el;
+                  break;
+                }
+              }
+              if (!target) return 'NO_INPUT';
+              try { target.focus(); } catch (e) {}
+              try {
+                var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                if (desc && desc.set) {
+                  desc.set.call(target, val);
+                } else {
+                  target.value = val;
+                }
+              } catch (e) {
+                target.value = val;
+              }
+              try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+              try { target.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+              try { target.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' })); } catch (e) {}
+              if (submitAfter) {
+                setTimeout(function() {
+                  var nextBtn = document.querySelector('#identifierNext button, #identifierNext [role="button"], #passwordNext button, #passwordNext [role="button"], #submit_approve_access button, button[type="submit"], input[type="submit"]');
+                  if (nextBtn) {
+                    try { nextBtn.click(); } catch (e) {}
+                  }
+                }, 180);
+              }
+              return 'OK';
+            })();
+        """.trimIndent()
+        player.evaluateJavascript(js) { raw ->
+            val res = raw?.trim()?.trim('"').orEmpty()
+            if (res == "NO_INPUT") {
+                Toast.makeText(this, R.string.tv_auth_no_input_found, Toast.LENGTH_LONG).show()
+                tvAuthNextBtn?.requestFocus()
+            } else if (submitNext) {
+                scheduleTvAuthStepRefresh(autoFocus = true)
+            }
+        }
+    }
+
+    private fun clickGoogleAuthNextButton() {
+        val player = webView ?: return
+        val js = """
+            (function() {
+              var direct = document.querySelector('#identifierNext button, #identifierNext [role="button"], #passwordNext button, #passwordNext [role="button"], #submit_approve_access button, #submit_approve_access, button[name="confirm"], button[type="submit"], input[type="submit"]');
+              if (direct) {
+                try { direct.click(); return 'OK'; } catch (e) {}
+              }
+              var btns = document.querySelectorAll('button, [role="button"]');
+              var goodWords = ['next','continue','allow','agree','confirm','yes','далі','продовжити','дозволити','прийняти','підтвердити','далее','продолжить','разрешить','подтвердить'];
+              var badWords = ['forgot','create','cancel','back','skip','learn','забули','створити','скасувати','назад','забыли','создать','отмена'];
+              for (var i = 0; i < btns.length; i++) {
+                var b = btns[i];
+                var r = b.getBoundingClientRect();
+                if (r.width <= 10 || r.height <= 10) continue;
+                var txt = (b.innerText || b.textContent || '').toLowerCase().trim();
+                var isBad = badWords.some(function(w) { return txt.indexOf(w) !== -1; });
+                if (isBad) continue;
+                var isGood = goodWords.some(function(w) { return txt.indexOf(w) !== -1; });
+                if (isGood) {
+                  try { b.click(); return 'OK'; } catch (e) {}
+                }
+              }
+              return 'NOT_FOUND';
+            })();
+        """.trimIndent()
+        player.evaluateJavascript(js) {
+            scheduleTvAuthStepRefresh(autoFocus = true)
+        }
+    }
+
+    private fun showTvQrSignInGuideDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.tv_auth_qr_guide_title)
+            .setMessage(R.string.tv_auth_qr_guide_message)
+            .setPositiveButton(R.string.btn_continue_watching, null)
+            .show()
+    }
+
+    private fun showTvYouTubeSignInChooserDialog() {
+        val items = arrayOf(
+            getString(R.string.tv_signin_method_qr),
+            getString(R.string.tv_signin_method_remote)
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_youtube_signin)
+            .setItems(items) { _, which ->
+                if (which == 0) {
+                    openUrlInWebView("https://www.youtube.com/tv#/z/signin", customBrowsing = false)
+                    mainHandler.postDelayed({
+                        if (!isFinishing) showTvQrSignInGuideDialog()
+                    }, 450L)
+                } else {
+                    openUrlInWebView(
+                        "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Ftv",
+                        customBrowsing = false
+                    )
+                }
+            }
+            .setNegativeButton(R.string.btn_close, null)
+            .show()
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun initYouTubePlayer(initialUrl: String = youtubeStartUrl()) {
         customView = null
@@ -1345,17 +1746,43 @@ class MainActivity : Activity() {
 
         val container = FrameLayout(this)
         rootContainer = container
-        container.addView(
-            player,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
         if (isSmartphoneDevice()) {
+            tvAuthHelperBar = null
+            tvAuthInputBtn = null
+            tvAuthNextBtn = null
+            tvAuthQrBtn = null
+            tvSettingsBadge = null
+            container.addView(
+                player,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
             container.addView(createSmartphoneControlsBar(container))
         } else {
-            container.addView(createSettingsOverlayButton())
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            val helperBar = createTvAuthHelperBar()
+            tvAuthHelperBar = helperBar
+            column.addView(helperBar)
+            column.addView(
+                player,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            )
+            container.addView(column)
+            val badge = createSettingsOverlayButton()
+            tvSettingsBadge = badge
+            container.addView(badge)
         }
         setContentView(container)
         updatePromoBannerUi()
@@ -1492,6 +1919,8 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                currentWebUrl = url.orEmpty()
+                updateTvAuthHelperVisibility(url)
                 if (isYouTubeHost(url)) {
                     customBrowsingActive = false
                     injectYouTubeAdGuard()
@@ -1501,11 +1930,14 @@ class MainActivity : Activity() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 currentWebUrl = url.orEmpty()
+                updateTvAuthHelperVisibility(url)
                 if (isYouTubeHost(url)) {
                     customBrowsingActive = false
                     injectYouTubeAdGuard()
                     onYouTubeUrlVisited(url)
-                } else if (isSmartphoneDevice() && !isGoogleAuthUrl(url)) {
+                } else if (isGoogleAuthUrl(url)) {
+                    scheduleTvAuthStepRefresh(autoFocus = false)
+                } else if (isSmartphoneDevice()) {
                     videoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
                     videoPromptRunnable = null
                     mainHandler.postDelayed({ injectExternalVideoWatcher() }, 450L)
@@ -1516,16 +1948,20 @@ class MainActivity : Activity() {
                 super.onPageFinished(view, url)
                 currentWebUrl = url.orEmpty()
                 flushWebCookies()
+                updateTvAuthHelperVisibility(url)
                 if (isYouTubeHost(url)) {
                     customBrowsingActive = false
                     injectYouTubeAdGuard()
                     onYouTubeUrlVisited(url)
-                } else if (isSmartphoneDevice() && !isGoogleAuthUrl(url)) {
+                } else if (isGoogleAuthUrl(url)) {
+                    scheduleTvAuthStepRefresh(autoFocus = true)
+                } else if (isSmartphoneDevice()) {
                     injectExternalVideoWatcher()
                 }
             }
         }
         currentWebUrl = initialUrl
+        updateTvAuthHelperVisibility(initialUrl)
         player.loadUrl(initialUrl)
     }
 
@@ -1727,6 +2163,9 @@ class MainActivity : Activity() {
             }
         }
         bar.addView(closeView)
+        if (!isPhone && tvAuthHelperBar?.visibility == View.VISIBLE) {
+            bar.visibility = View.GONE
+        }
         container.addView(bar)
         promoBannerView = bar
     }
@@ -2496,6 +2935,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         tvBackLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
         tvBackLongPressRunnable = null
+        tvAuthScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        tvAuthScanRunnable = null
         videoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
         videoPromptRunnable = null
         closeOfflineVideoPlayer(resumeWeb = false)
@@ -2505,6 +2946,11 @@ class MainActivity : Activity() {
         customView = null
         webView?.apply { stopLoading(); loadUrl("about:blank"); removeAllViews(); destroy() }
         webView = null
+        tvAuthInputBtn = null
+        tvAuthNextBtn = null
+        tvAuthQrBtn = null
+        tvAuthHelperBar = null
+        tvSettingsBadge = null
         promoBannerView = null
         rootContainer = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
