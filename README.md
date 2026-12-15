@@ -1,6 +1,16 @@
-# TubeMute 2.4.6
+# TubeMute 2.4.7
 
 TubeMute is an Android TV / Google TV / Android application with server-managed access, GitHub Releases updates, ad-free YouTube & external video browsing on smartphones, and offline MP4 saving.
+
+## What's New in 2.4.7
+
+- **Adaptive YouTube MP4 Saving + Muxer (`2.4.7` / `versionCode 40`)**:
+  - Fixes `"No MP4 stream"` when saving YouTube videos offline on smartphones: adds `IOS` and `ANDROID_TESTSUITE` InnerTube clients alongside `ANDROID_VR`/`ANDROID`, and muxes separate 360p H.264 (`avc1`) + AAC (`mp4a`) adaptive streams into a standard `.mp4` via Android's native `MediaExtractor`/`MediaMuxer`, plus a WebView `googlevideo.com` stream fallback.
+- **Android 11+ TV Browser Visibility & Clickable Update Link**:
+  - Adds `<queries>` for `https` and `market://` intents in `AndroidManifest.xml` so installed TV browsers are detected reliably instead of falsely showing "no browser".
+  - Makes the update URL inside the TV fallback dialog focusable, clickable, and automatically copied to clipboard, with a 1-click **Install Downloader** (`market://details?id=com.esaba.downloader`) button.
+- **Clearer TV Remote / Keyboard Login Flow**:
+  - Adds a clear remote tip line and high-contrast gold focus ring on the Google sign-in helper bar, hides the stray TV soft keyboard when focusing the helper bar, and hooks the keyboard `Enter` key directly to Google's Next button.
 
 ## What's New in 2.4.6
 

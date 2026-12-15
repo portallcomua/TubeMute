@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.UiModeManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -12,6 +14,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -28,6 +31,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -176,12 +180,15 @@ class MainActivity : Activity() {
     private val promptedVideoIds = mutableSetOf<String>()
     private val downloadingVideoIds = mutableSetOf<String>()
     private var customBrowsingActive = false
-    private var currentWebUrl = ""
+    @Volatile private var currentWebUrl = ""
     private var currentWebUserAgent = ""
     private val promptedExternalMediaUrls = mutableSetOf<String>()
     private val downloadingExternalMediaUrls = mutableSetOf<String>()
     @Volatile private var lastSniffedMp4Url = ""
     @Volatile private var lastSniffedPageUrl = ""
+    @Volatile private var lastSniffedYtVideoId = ""
+    @Volatile private var lastSniffedYtVideoUrl = ""
+    @Volatile private var lastSniffedYtAudioUrl = ""
     private var offlineOverlay: FrameLayout? = null
     private var offlineVideoView: VideoView? = null
     private var transparentVideoPoster: Bitmap? = null
@@ -208,9 +215,9 @@ class MainActivity : Activity() {
     private val appVersionName: String
         get() = try {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.6"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.7"
         } catch (_: Exception) {
-            "2.4.6"
+            "2.4.7"
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -822,21 +829,24 @@ class MainActivity : Activity() {
     }
 
     private fun findRealBrowserPackage(uri: Uri): String? {
-        val probe = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-        }
-        val list = try {
-            @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
-        } catch (_: Exception) {
-            emptyList()
-        }
-        for (info in list) {
-            val pkg = info.activityInfo?.packageName?.lowercase(Locale.ROOT).orEmpty()
-            val cls = info.activityInfo?.name?.lowercase(Locale.ROOT).orEmpty()
-            if (pkg.isBlank() || pkg == packageName.lowercase(Locale.ROOT)) continue
-            if (pkg.contains("stub") || pkg == "android" || cls.contains("resolver")) continue
-            return info.activityInfo.packageName
+        val probes = listOf(
+            Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE),
+            Intent(Intent.ACTION_VIEW, uri)
+        )
+        for (probe in probes) {
+            val list = try {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (info in list) {
+                val pkg = info.activityInfo?.packageName?.lowercase(Locale.ROOT).orEmpty()
+                val cls = info.activityInfo?.name?.lowercase(Locale.ROOT).orEmpty()
+                if (pkg.isBlank() || pkg == packageName.lowercase(Locale.ROOT)) continue
+                if (pkg.contains("stub") || pkg == "android" || cls.contains("resolver")) continue
+                return info.activityInfo.packageName
+            }
         }
         return null
     }
@@ -893,18 +903,83 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun copyUrlToClipboard(url: String, showToast: Boolean = true) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("TubeMute URL", url))
+            if (showToast) {
+                Toast.makeText(this, getString(R.string.link_copied_toast, url.removePrefix("https://")), Toast.LENGTH_LONG).show()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun showNoBrowserUpdateDialog(url: String) {
+        val fullUrl = if (url.startsWith("https://", ignoreCase = true)) url else SHORT_DOWNLOAD_PAGE_URL
         val shortUrl = SHORT_DOWNLOAD_PAGE_URL.removePrefix("https://")
-        val displayUrl = if (url.contains("uaserver.pp.ua/tm") || url.length > 48) shortUrl else url.removePrefix("https://")
+        val displayUrl = if (fullUrl.contains("uaserver.pp.ua/tm") || fullUrl.length > 48) {
+            shortUrl
+        } else {
+            fullUrl.removePrefix("https://")
+        }
+        val effectiveFullUrl = if (displayUrl == shortUrl) SHORT_DOWNLOAD_PAGE_URL else fullUrl
+        copyUrlToClipboard(effectiveFullUrl, showToast = false)
+
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (6 * density).toInt())
+        }
+        val msgView = TextView(this).apply {
+            text = getString(R.string.no_browser_update_message, displayUrl)
+            textSize = 15f
+            setTextColor(Color.WHITE)
+        }
+        val linkView = TextView(this).apply {
+            text = "🔗 $effectiveFullUrl"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.rgb(96, 165, 250))
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
+            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+            background = createTvAuthButtonBg(Color.rgb(30, 41, 59), Color.rgb(37, 99, 235))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (10 * density).toInt()
+            }
+            setOnClickListener {
+                copyUrlToClipboard(effectiveFullUrl, showToast = true)
+                val browserPkg = findRealBrowserPackage(Uri.parse(effectiveFullUrl))
+                if (browserPkg != null) {
+                    openUrlInBrowser(effectiveFullUrl, fallbackPageUrl = "")
+                }
+            }
+        }
+        wrapper.addView(msgView)
+        wrapper.addView(linkView)
+
         AlertDialog.Builder(this)
             .setTitle(R.string.no_browser_update_title)
-            .setMessage(getString(R.string.no_browser_update_message, displayUrl))
+            .setView(wrapper)
             .setPositiveButton(R.string.btn_install_browser_tv) { _, _ ->
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=Downloader%20AFTVnews")))
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.esaba.downloader")))
                 } catch (_: Exception) {
-                    Toast.makeText(this, R.string.update_open_error, Toast.LENGTH_LONG).show()
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=Downloader%20AFTVnews")))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, R.string.update_open_error, Toast.LENGTH_LONG).show()
+                    }
                 }
+            }
+            .setNeutralButton(R.string.btn_copy_link) { _, _ ->
+                copyUrlToClipboard(effectiveFullUrl, showToast = true)
             }
             .setNegativeButton(R.string.btn_close, null)
             .show()
@@ -1354,13 +1429,13 @@ class MainActivity : Activity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
             setColor(focusedColor)
-            setStroke((2 * density).toInt(), Color.WHITE)
+            setStroke((3 * density).toInt(), Color.rgb(250, 204, 21))
         }
         val normalDrawable = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
             setColor(baseColor)
-            setStroke((1 * density).toInt(), Color.argb(100, 255, 255, 255))
+            setStroke((1 * density).toInt(), Color.argb(110, 255, 255, 255))
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_focused), focusedDrawable)
@@ -1369,14 +1444,51 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun hideSoftKeyboard() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val token = currentFocus?.windowToken ?: webView?.windowToken ?: rootContainer?.windowToken
+            if (token != null) {
+                imm?.hideSoftInputFromWindow(token, 0)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun createTvAuthHelperBar(): LinearLayout {
         val density = resources.displayMetrics.density
         val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.rgb(15, 23, 42))
+            setPadding((14 * density).toInt(), (7 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val hintView = TextView(this).apply {
+            text = getString(R.string.tv_auth_helper_hint)
+            setTextColor(Color.rgb(191, 219, 254))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isFocusable = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (5 * density).toInt()
+            }
+        }
+        bar.addView(hintView)
+
+        val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(15, 23, 42))
-            setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
-            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1396,7 +1508,7 @@ class MainActivity : Activity() {
                 isFocusableInTouchMode = false
                 isClickable = true
                 background = createTvAuthButtonBg(baseColor, focusedColor)
-                setPadding((16 * density).toInt(), (9 * density).toInt(), (16 * density).toInt(), (9 * density).toInt())
+                setPadding((16 * density).toInt(), (8 * density).toInt(), (16 * density).toInt(), (8 * density).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1432,9 +1544,10 @@ class MainActivity : Activity() {
         tvAuthInputBtn = inputBtn
         tvAuthNextBtn = nextBtn
         tvAuthQrBtn = qrBtn
-        bar.addView(inputBtn)
-        bar.addView(nextBtn)
-        bar.addView(qrBtn)
+        btnRow.addView(inputBtn)
+        btnRow.addView(nextBtn)
+        btnRow.addView(qrBtn)
+        bar.addView(btnRow)
         return bar
     }
 
@@ -1510,6 +1623,17 @@ class MainActivity : Activity() {
         if (isSmartphoneDevice() || !isGoogleAuthUrl(currentWebUrl)) return
         val js = """
             (function() {
+              if (!window.__tmTvAuthKeyBound) {
+                window.__tmTvAuthKeyBound = true;
+                document.addEventListener('keydown', function(e) {
+                  if (e && (e.key === 'Enter' || e.keyCode === 13) && e.target && e.target.tagName === 'INPUT') {
+                    setTimeout(function() {
+                      var b = document.querySelector('#identifierNext button, #identifierNext [role="button"], #passwordNext button, #passwordNext [role="button"], #submit_approve_access button, button[type="submit"], input[type="submit"]');
+                      if (b) { try { b.click(); } catch (err) {} }
+                    }, 120);
+                  }
+                }, true);
+              }
               var inputs = document.querySelectorAll('input:not([type="hidden"]):not([disabled])');
               for (var i = 0; i < inputs.length; i++) {
                 var el = inputs[i];
@@ -1550,6 +1674,7 @@ class MainActivity : Activity() {
                 } else {
                     tvAuthInputBtn?.requestFocus()
                 }
+                hideSoftKeyboard()
             }
         }
     }
@@ -1904,6 +2029,30 @@ class MainActivity : Activity() {
                             ByteArrayInputStream(payload.toByteArray(Charsets.UTF_8))
                         )
                     }
+                    if (isSmartphoneDevice() && !customBrowsingActive &&
+                        reqHost.endsWith("googlevideo.com") && reqUrl.contains("/videoplayback") &&
+                        !reqUrl.contains("source=yt_live_broadcast") && !reqUrl.contains("&live=1")
+                    ) {
+                        val activeVid = extractYouTubeVideoId(currentWebUrl)
+                        if (activeVid.isNotBlank()) {
+                            val lowerReq = reqUrl.lowercase(Locale.ROOT)
+                            val isMp4Video = lowerReq.contains("mime=video/mp4") || lowerReq.contains("mime=video%2fmp4")
+                            val isMp4Audio = lowerReq.contains("mime=audio/mp4") || lowerReq.contains("mime=audio%2fmp4")
+                            if (isMp4Video || isMp4Audio) {
+                                val cleaned = cleanYouTubePlaybackUrl(reqUrl)
+                                if (lastSniffedYtVideoId != activeVid) {
+                                    lastSniffedYtVideoId = activeVid
+                                    lastSniffedYtVideoUrl = ""
+                                    lastSniffedYtAudioUrl = ""
+                                }
+                                if (isMp4Video && lastSniffedYtVideoUrl.isBlank()) {
+                                    lastSniffedYtVideoUrl = cleaned
+                                } else if (isMp4Audio && lastSniffedYtAudioUrl.isBlank()) {
+                                    lastSniffedYtAudioUrl = cleaned
+                                }
+                            }
+                        }
+                    }
                     if (isSmartphoneDevice() && customBrowsingActive && isLikelyProgressiveMp4Url(reqUrl)) {
                         lastSniffedMp4Url = reqUrl
                         lastSniffedPageUrl = currentWebUrl
@@ -2042,13 +2191,37 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun cleanYouTubePlaybackUrl(rawUrl: String): String {
+        val uri = try { Uri.parse(rawUrl) } catch (_: Exception) { return rawUrl }
+        val builder = uri.buildUpon().clearQuery()
+        val dropKeys = setOf("range", "rn", "rbuf", "ump", "srfvp")
+        for (key in uri.queryParameterNames) {
+            if (key.lowercase(Locale.ROOT) in dropKeys) continue
+            for (v in uri.getQueryParameters(key)) {
+                builder.appendQueryParameter(key, v)
+            }
+        }
+        return builder.build().toString()
+    }
+
     private fun startOfflineVideoDownload(videoId: String) {
         if (downloadingVideoIds.contains(videoId)) return
         downloadingVideoIds.add(videoId)
         Toast.makeText(this, R.string.video_download_started, Toast.LENGTH_SHORT).show()
+        val fallbackTitle = webView?.title.orEmpty()
+        val fallbackVideoUrl = if (lastSniffedYtVideoId == videoId) lastSniffedYtVideoUrl else ""
+        val fallbackAudioUrl = if (lastSniffedYtVideoId == videoId) lastSniffedYtAudioUrl else ""
+        val fallbackUa = currentWebUserAgent
         thread {
             try {
-                val savedUri = OfflineVideoDownloader.download360p(applicationContext, videoId)
+                val savedUri = OfflineVideoDownloader.download360p(
+                    context = applicationContext,
+                    videoId = videoId,
+                    fallbackTitle = fallbackTitle,
+                    fallbackVideoUrl = fallbackVideoUrl,
+                    fallbackAudioUrl = fallbackAudioUrl,
+                    fallbackUserAgent = fallbackUa
+                )
                 runOnUiThread {
                     downloadingVideoIds.remove(videoId)
                     if (!isFinishing) {

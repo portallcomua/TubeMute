@@ -2,63 +2,148 @@ package com.custom.reklamoid
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.Locale
+import kotlin.math.abs
 
 object OfflineVideoDownloader {
-    data class ResolvedVideo(
+    private data class ResolvedVideo(
         val videoId: String,
         val title: String,
-        val streamUrl: String,
-        val userAgent: String
+        val videoUrl: String,
+        val audioUrl: String,
+        val userAgent: String,
+        val attachCookies: Boolean = false
     )
 
     private data class ClientSpec(
         val clientName: String,
         val clientVersion: String,
-        val androidSdkVersion: Int,
+        val osName: String,
         val osVersion: String,
-        val userAgent: String
+        val userAgent: String,
+        val androidSdkVersion: Int = 0,
+        val deviceMake: String = "",
+        val deviceModel: String = ""
     )
 
     private val CLIENTS = listOf(
         ClientSpec(
             clientName = "ANDROID_VR",
             clientVersion = "1.60.19",
-            androidSdkVersion = 32,
+            osName = "Android",
             osVersion = "12L",
+            androidSdkVersion = 32,
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        ),
+        ClientSpec(
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            osName = "iOS",
+            osVersion = "18.3.2.22D82",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         ),
         ClientSpec(
             clientName = "ANDROID",
             clientVersion = "20.10.38",
-            androidSdkVersion = 34,
+            osName = "Android",
             osVersion = "14",
+            androidSdkVersion = 34,
             userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+        ),
+        ClientSpec(
+            clientName = "ANDROID_TESTSUITE",
+            clientVersion = "1.9",
+            osName = "Android",
+            osVersion = "11",
+            androidSdkVersion = 30,
+            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
         )
     )
 
-    fun download360p(context: Context, videoId: String): Uri {
-        val resolved = resolve360pMp4(videoId)
+    fun download360p(
+        context: Context,
+        videoId: String,
+        fallbackTitle: String = "",
+        fallbackVideoUrl: String = "",
+        fallbackAudioUrl: String = "",
+        fallbackUserAgent: String = ""
+    ): Uri {
+        val resolved = try {
+            resolveBestMp4(videoId)
+        } catch (primaryErr: Exception) {
+            if (isSafeExternalHttpsUrl(fallbackVideoUrl)) {
+                ResolvedVideo(
+                    videoId = videoId,
+                    title = fallbackTitle.ifBlank { "TubeMute_$videoId" },
+                    videoUrl = fallbackVideoUrl,
+                    audioUrl = if (isSafeExternalHttpsUrl(fallbackAudioUrl)) fallbackAudioUrl else "",
+                    userAgent = fallbackUserAgent.ifBlank {
+                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36"
+                    },
+                    attachCookies = true
+                )
+            } else {
+                throw primaryErr
+            }
+        }
         val fileName = sanitizeFileName(resolved.title, resolved.videoId)
-        val conn = openStreamWithRedirects(
-            url = resolved.streamUrl,
-            userAgent = resolved.userAgent,
-            referer = "",
-            attachWebCookies = false,
-            strictHttpsPublic = true
-        )
-        return saveConnectionStreamToMovies(context, conn, fileName)
+        if (resolved.audioUrl.isBlank()) {
+            val conn = openStreamWithRedirects(
+                url = resolved.videoUrl,
+                userAgent = resolved.userAgent,
+                referer = if (resolved.attachCookies) "https://m.youtube.com/" else "",
+                attachWebCookies = resolved.attachCookies,
+                strictHttpsPublic = true
+            )
+            return saveConnectionStreamToMovies(context, conn, fileName)
+        }
+
+        val cache = context.cacheDir
+        val tag = "${videoId}_${System.currentTimeMillis()}"
+        val videoTemp = File(cache, "tm_v_$tag.mp4")
+        val audioTemp = File(cache, "tm_a_$tag.m4a")
+        val muxTemp = File(cache, "tm_m_$tag.mp4")
+        try {
+            downloadStreamToTempFile(
+                url = resolved.videoUrl,
+                userAgent = resolved.userAgent,
+                attachCookies = resolved.attachCookies,
+                outFile = videoTemp
+            )
+            downloadStreamToTempFile(
+                url = resolved.audioUrl,
+                userAgent = resolved.userAgent,
+                attachCookies = resolved.attachCookies,
+                outFile = audioTemp
+            )
+            muxMp4Tracks(videoTemp, audioTemp, muxTemp)
+            return saveLocalFileToMovies(context, muxTemp, fileName)
+        } finally {
+            videoTemp.delete()
+            audioTemp.delete()
+            muxTemp.delete()
+        }
     }
 
     fun downloadDirectMp4(
@@ -143,8 +228,10 @@ object OfflineVideoDownloader {
         return false
     }
 
-    private fun resolve360pMp4(videoId: String): ResolvedVideo {
+    private fun resolveBestMp4(videoId: String): ResolvedVideo {
         var lastError = "Stream unavailable"
+        var adaptiveCandidate: ResolvedVideo? = null
+
         for (client in CLIENTS) {
             try {
                 val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
@@ -161,12 +248,22 @@ object OfflineVideoDownloader {
                     val clientObj = JSONObject().apply {
                         put("clientName", client.clientName)
                         put("clientVersion", client.clientVersion)
-                        put("androidSdkVersion", client.androidSdkVersion)
-                        put("osName", "Android")
+                        put("osName", client.osName)
                         put("osVersion", client.osVersion)
+                        if (client.androidSdkVersion > 0) {
+                            put("androidSdkVersion", client.androidSdkVersion)
+                        }
+                        if (client.deviceMake.isNotBlank()) {
+                            put("deviceMake", client.deviceMake)
+                        }
+                        if (client.deviceModel.isNotBlank()) {
+                            put("deviceModel", client.deviceModel)
+                        }
                     }
                     val body = JSONObject().apply {
                         put("videoId", videoId)
+                        put("contentCheckOk", true)
+                        put("racyCheckOk", true)
                         put("context", JSONObject().apply { put("client", clientObj) })
                     }
                     conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -187,33 +284,33 @@ object OfflineVideoDownloader {
                         ?.optString("title", "")
                         .orEmpty()
                         .ifBlank { "TubeMute_$videoId" }
-                    val formats = root.optJSONObject("streamingData")?.optJSONArray("formats")
-                    if (formats == null || formats.length() == 0) {
-                        lastError = "No MP4 stream"
-                        continue
+                    val streamingData = root.optJSONObject("streamingData")
+                    val formats = streamingData?.optJSONArray("formats")
+                    val progressiveUrl = pickProgressiveMp4(formats)
+                    if (progressiveUrl.isNotBlank()) {
+                        return ResolvedVideo(
+                            videoId = videoId,
+                            title = title,
+                            videoUrl = progressiveUrl,
+                            audioUrl = "",
+                            userAgent = client.userAgent
+                        )
                     }
-                    var bestUrl = ""
-                    var bestItag = Int.MAX_VALUE
-                    for (i in 0 until formats.length()) {
-                        val fmt = formats.optJSONObject(i) ?: continue
-                        val mime = fmt.optString("mimeType", "")
-                        val url = fmt.optString("url", "")
-                        if (url.isBlank() || !mime.contains("video/mp4")) continue
-                        val itag = fmt.optInt("itag", 999)
-                        if (itag == 18) {
-                            bestUrl = url
-                            bestItag = 18
-                            break
+                    if (adaptiveCandidate == null) {
+                        val adaptive = streamingData?.optJSONArray("adaptiveFormats")
+                        val pair = pickAdaptiveMp4Pair(adaptive)
+                        if (pair != null) {
+                            adaptiveCandidate = ResolvedVideo(
+                                videoId = videoId,
+                                title = title,
+                                videoUrl = pair.first,
+                                audioUrl = pair.second,
+                                userAgent = client.userAgent
+                            )
+                        } else {
+                            lastError = "No MP4 stream"
                         }
-                        if (bestUrl.isBlank() || itag < bestItag) {
-                            bestUrl = url
-                            bestItag = itag
-                        }
                     }
-                    if (bestUrl.isNotBlank()) {
-                        return ResolvedVideo(videoId, title, bestUrl, client.userAgent)
-                    }
-                    lastError = "No 360p MP4"
                 } finally {
                     conn.disconnect()
                 }
@@ -221,7 +318,218 @@ object OfflineVideoDownloader {
                 lastError = e.message ?: "Network error"
             }
         }
+        if (adaptiveCandidate != null) {
+            return adaptiveCandidate
+        }
         throw Exception(lastError)
+    }
+
+    private fun pickProgressiveMp4(formats: JSONArray?): String {
+        if (formats == null || formats.length() == 0) return ""
+        var bestUrl = ""
+        var bestItag = Int.MAX_VALUE
+        for (i in 0 until formats.length()) {
+            val fmt = formats.optJSONObject(i) ?: continue
+            val mime = fmt.optString("mimeType", "").lowercase(Locale.ROOT)
+            val url = fmt.optString("url", "")
+            if (url.isBlank() || !mime.contains("video/mp4")) continue
+            val itag = fmt.optInt("itag", 999)
+            if (itag == 18) return url
+            if (bestUrl.isBlank() || itag < bestItag) {
+                bestUrl = url
+                bestItag = itag
+            }
+        }
+        return bestUrl
+    }
+
+    private fun pickAdaptiveMp4Pair(adaptive: JSONArray?): Pair<String, String>? {
+        if (adaptive == null || adaptive.length() == 0) return null
+        var bestAvcUrl = ""
+        var bestAvcScore = Int.MAX_VALUE
+        var fallbackVideoUrl = ""
+        var fallbackVideoScore = Int.MAX_VALUE
+
+        var bestAudioUrl = ""
+        var bestAudioBitrate = -1
+
+        for (i in 0 until adaptive.length()) {
+            val fmt = adaptive.optJSONObject(i) ?: continue
+            val url = fmt.optString("url", "")
+            if (url.isBlank()) continue
+            val mime = fmt.optString("mimeType", "").lowercase(Locale.ROOT)
+            val itag = fmt.optInt("itag", 0)
+            if (mime.contains("video/mp4")) {
+                val height = fmt.optInt("height", 360)
+                val score = abs(height - 360) + if (height > 480) 1000 else 0
+                if (mime.contains("avc1")) {
+                    if (bestAvcUrl.isBlank() || score < bestAvcScore) {
+                        bestAvcUrl = url
+                        bestAvcScore = score
+                    }
+                } else if (!mime.contains("av01")) {
+                    if (fallbackVideoUrl.isBlank() || score < fallbackVideoScore) {
+                        fallbackVideoUrl = url
+                        fallbackVideoScore = score
+                    }
+                }
+            } else if (mime.contains("audio/mp4")) {
+                val bitrate = fmt.optInt("bitrate", 0)
+                if (itag == 140) {
+                    bestAudioUrl = url
+                    bestAudioBitrate = Int.MAX_VALUE
+                } else if (bestAudioUrl.isBlank() || bitrate > bestAudioBitrate) {
+                    bestAudioUrl = url
+                    bestAudioBitrate = bitrate
+                }
+            }
+        }
+
+        val chosenVideo = bestAvcUrl.ifBlank { fallbackVideoUrl }
+        if (chosenVideo.isBlank() || bestAudioUrl.isBlank()) return null
+        return chosenVideo to bestAudioUrl
+    }
+
+    private fun downloadStreamToTempFile(
+        url: String,
+        userAgent: String,
+        attachCookies: Boolean,
+        outFile: File
+    ) {
+        val conn = openStreamWithRedirects(
+            url = url,
+            userAgent = userAgent,
+            referer = if (attachCookies) "https://m.youtube.com/" else "",
+            attachWebCookies = attachCookies,
+            strictHttpsPublic = true
+        )
+        try {
+            var total = 0L
+            FileOutputStream(outFile).use { output ->
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        output.write(buf, 0, r)
+                        total += r
+                    }
+                }
+            }
+            if (total < 10_000L) {
+                throw Exception("Incomplete media stream")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun muxMp4Tracks(videoFile: File, audioFile: File, outFile: File) {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(videoFile.absolutePath)
+            audioExtractor.setDataSource(audioFile.absolutePath)
+
+            var videoTrackIdx = -1
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrackIdx = i
+                    videoFormat = fmt
+                    break
+                }
+            }
+
+            var audioTrackIdx = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until audioExtractor.trackCount) {
+                val fmt = audioExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrackIdx = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+
+            if (videoTrackIdx < 0 || videoFormat == null) {
+                throw Exception("No video track to mux")
+            }
+
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outVideoTrack = muxer.addTrack(videoFormat)
+            val outAudioTrack = if (audioTrackIdx >= 0 && audioFormat != null) {
+                muxer.addTrack(audioFormat)
+            } else {
+                -1
+            }
+            muxer.start()
+
+            val maxVideoBuf = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024)
+            } else {
+                1024 * 1024
+            }
+            val maxAudioBuf = if (audioFormat != null && audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(128 * 1024)
+            } else {
+                256 * 1024
+            }
+
+            val buffer = ByteBuffer.allocate(maxOf(maxVideoBuf, maxAudioBuf))
+            val bufferInfo = MediaCodec.BufferInfo()
+
+            videoExtractor.selectTrack(videoTrackIdx)
+            while (true) {
+                buffer.clear()
+                val sampleSize = videoExtractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                val pts = videoExtractor.sampleTime
+                if (pts >= 0L) {
+                    bufferInfo.offset = 0
+                    bufferInfo.size = sampleSize
+                    bufferInfo.presentationTimeUs = pts
+                    bufferInfo.flags = if ((videoExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    muxer.writeSampleData(outVideoTrack, buffer, bufferInfo)
+                }
+                videoExtractor.advance()
+            }
+
+            if (outAudioTrack >= 0) {
+                audioExtractor.selectTrack(audioTrackIdx)
+                while (true) {
+                    buffer.clear()
+                    val sampleSize = audioExtractor.readSampleData(buffer, 0)
+                    if (sampleSize < 0) break
+                    val pts = audioExtractor.sampleTime
+                    if (pts >= 0L) {
+                        bufferInfo.offset = 0
+                        bufferInfo.size = sampleSize
+                        bufferInfo.presentationTimeUs = pts
+                        bufferInfo.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                            MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        } else {
+                            0
+                        }
+                        muxer.writeSampleData(outAudioTrack, buffer, bufferInfo)
+                    }
+                    audioExtractor.advance()
+                }
+            }
+        } finally {
+            try { muxer?.stop() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
+            try { videoExtractor.release() } catch (_: Exception) {}
+            try { audioExtractor.release() } catch (_: Exception) {}
+        }
     }
 
     private fun sanitizeFileName(title: String, suffixId: String): String {
@@ -247,6 +555,7 @@ object OfflineVideoDownloader {
                 connectTimeout = 15000
                 readTimeout = 60000
                 setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Accept", "*/*")
                 if (referer.isNotBlank() && hop == 0) {
                     setRequestProperty("Referer", referer)
                 }
@@ -284,70 +593,86 @@ object OfflineVideoDownloader {
         fileName: String
     ): Uri {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/TubeMute")
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
-                }
-                val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                val itemUri = resolver.insert(collection, values)
-                    ?: throw Exception("MediaStore insert failed")
-                var totalBytes = 0L
-                try {
-                    val out = resolver.openOutputStream(itemUri)
-                        ?: throw Exception("Cannot open output stream")
-                    out.use { output ->
-                        conn.inputStream.use { input ->
-                            val buf = ByteArray(16384)
-                            while (true) {
-                                val r = input.read(buf)
-                                if (r <= 0) break
-                                output.write(buf, 0, r)
-                                totalBytes += r
-                            }
-                        }
-                    }
-                    if (totalBytes < 30_000L) {
-                        throw Exception("Empty or incomplete video stream")
-                    }
-                    val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                    resolver.update(itemUri, done, null, null)
-                    return itemUri
-                } catch (e: Exception) {
-                    try { resolver.delete(itemUri, null, null) } catch (_: Exception) {}
-                    throw e
-                }
-            } else {
-                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "TubeMute")
-                dir.mkdirs()
-                val outFile = File(dir, fileName)
-                var totalBytes = 0L
-                try {
-                    FileOutputStream(outFile).use { output ->
-                        conn.inputStream.use { input ->
-                            val buf = ByteArray(16384)
-                            while (true) {
-                                val r = input.read(buf)
-                                if (r <= 0) break
-                                output.write(buf, 0, r)
-                                totalBytes += r
-                            }
-                        }
-                    }
-                    if (totalBytes < 30_000L) {
-                        throw Exception("Empty or incomplete video stream")
-                    }
-                    return Uri.fromFile(outFile)
-                } catch (e: Exception) {
-                    outFile.delete()
-                    throw e
-                }
+            return conn.inputStream.use { input ->
+                copyInputStreamToMovies(context, input, fileName)
             }
         } finally {
             conn.disconnect()
+        }
+    }
+
+    private fun saveLocalFileToMovies(
+        context: Context,
+        sourceFile: File,
+        fileName: String
+    ): Uri {
+        return FileInputStream(sourceFile).use { input ->
+            copyInputStreamToMovies(context, input, fileName)
+        }
+    }
+
+    private fun copyInputStreamToMovies(
+        context: Context,
+        input: InputStream,
+        fileName: String
+    ): Uri {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/TubeMute")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val itemUri = resolver.insert(collection, values)
+                ?: throw Exception("MediaStore insert failed")
+            var totalBytes = 0L
+            try {
+                val out = resolver.openOutputStream(itemUri)
+                    ?: throw Exception("Cannot open output stream")
+                out.use { output ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        output.write(buf, 0, r)
+                        totalBytes += r
+                    }
+                }
+                if (totalBytes < 30_000L) {
+                    throw Exception("Empty or incomplete video stream")
+                }
+                val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                resolver.update(itemUri, done, null, null)
+                return itemUri
+            } catch (e: Exception) {
+                try { resolver.delete(itemUri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+        } else {
+            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "TubeMute")
+            dir.mkdirs()
+            val outFile = File(dir, fileName)
+            var totalBytes = 0L
+            try {
+                FileOutputStream(outFile).use { output ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        output.write(buf, 0, r)
+                        totalBytes += r
+                    }
+                }
+                if (totalBytes < 30_000L) {
+                    throw Exception("Empty or incomplete video stream")
+                }
+                return Uri.fromFile(outFile)
+            } catch (e: Exception) {
+                outFile.delete()
+                throw e
+            }
         }
     }
 }

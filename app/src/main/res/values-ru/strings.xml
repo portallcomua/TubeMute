@@ -81,8 +81,8 @@
     <string name="tv_settings_badge">⚙ Настройки (удерж. Назад)</string>
     <string name="tv_back_menu_message">Открыть настройки TubeMute или выйти из приложения?</string>
     <string name="no_browser_update_title">Установка на ТВ или с флешки</string>
-    <string name="no_browser_update_message">На этом телевизоре нет браузера для прямой загрузки APK.\n\nУстановите из Google Play приложение «Downloader» или ТВ-браузер и откройте короткий адрес:\n%1$s\n\nИли скачайте APK по этой ссылке на телефон/ПК и установите с USB-флешки.</string>
-    <string name="btn_install_browser_tv">Открыть Google Play</string>
+    <string name="no_browser_update_message">На этом телевизоре не найден браузер для прямой загрузки APK.\n\nНажмите «Установить Downloader», откройте его и введите короткий адрес (или нажмите на ссылку ниже, чтобы открыть/скопировать):\n%1$s\n\nТакже можно скачать APK по этой ссылке на телефон/ПК и установить с USB-флешки.</string>
+    <string name="btn_install_browser_tv">Установить Downloader</string>
     <string name="btn_download_page">Страница / USB</string>
     <string name="update_debug_signature_warning">\n\nВнимание: установлена тестовая (debug) сборка. Если при обновлении возникнет ошибка, сначала удалите эту версию и установите новый APK заново.</string>
     <string name="promo_default_cta">Подробнее</string>
@@ -102,4 +102,7 @@
     <string name="settings_youtube_signin">Войти в YouTube (простой вход)</string>
     <string name="tv_signin_method_qr">Войти с телефона (QR-код / youtube.com/activate)</string>
     <string name="tv_signin_method_remote">Войти через Google с пульта (с помощником)</string>
+    <string name="tv_auth_helper_hint">Подсказка: выберите «Ввести Email» (или «Вход с телефона (QR)», чтобы войти без ввода пароля с пульта).</string>
+    <string name="btn_copy_link">Скопировать ссылку</string>
+    <string name="link_copied_toast">Ссылка скопирована: %1$s</string>
 </resources>

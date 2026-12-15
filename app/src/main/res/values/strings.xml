@@ -81,8 +81,8 @@
     <string name="tv_settings_badge">⚙ Settings (hold Back)</string>
     <string name="tv_back_menu_message">Open TubeMute settings or exit the app?</string>
     <string name="no_browser_update_title">Download via TV / USB</string>
-    <string name="no_browser_update_message">This TV has no browser to download the APK directly.\n\nInstall "Downloader" or a TV browser from Google Play and open:\n%1$s\n\nOr download the APK on a phone/PC from that link and install from a USB flash drive.</string>
-    <string name="btn_install_browser_tv">Open Google Play</string>
+    <string name="no_browser_update_message">No TV browser was found to download the APK directly.\n\nInstall "Downloader" from Google Play (button below) and open this link (tap the link below to copy/open):\n%1$s\n\nOr download the APK on a phone/PC from that link and install via USB.</string>
+    <string name="btn_install_browser_tv">Install Downloader (Play)</string>
     <string name="btn_download_page">Download page / USB</string>
     <string name="update_debug_signature_warning">\n\nNote: this is a test (debug) build. If Android says update failed, uninstall this version first and install the new APK cleanly.</string>
     <string name="promo_default_cta">Learn more</string>
@@ -102,4 +102,7 @@
     <string name="settings_youtube_signin">Sign in to YouTube (TV helper)</string>
     <string name="tv_signin_method_qr">Sign in from phone (QR code / youtube.com/activate)</string>
     <string name="tv_signin_method_remote">Sign in with remote (Google login helper)</string>
+    <string name="tv_auth_helper_hint">Remote tip: press "Enter Email" below, or choose "Phone QR / Code" to sign in from your phone without a password.</string>
+    <string name="btn_copy_link">Copy link</string>
+    <string name="link_copied_toast">Link copied: %1$s</string>
 </resources>
