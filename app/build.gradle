@@ -10,8 +10,8 @@ android {
         applicationId "com.custom.reklamoid"
         minSdk 19
         targetSdk 34
-        versionCode 40
-        versionName "2.4.7"
+        versionCode 43
+        versionName "2.4.10"
     }
 
     signingConfigs {

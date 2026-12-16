@@ -1,6 +1,26 @@
-# TubeMute 2.4.7
+# TubeMute 2.4.10
 
 TubeMute is an Android TV / Google TV / Android application with server-managed access, GitHub Releases updates, ad-free YouTube & external video browsing on smartphones, and offline MP4 saving.
+
+## What's New in 2.4.10
+
+- **Zero-Freeze Background Movie Downloading (`2.4.10` / `versionCode 43`)**:
+  - Downloads resolved video streams natively on a background Kotlin thread (`HttpURLConnection` + `Range` fallback) before ever touching the WebView JS bridge, keeping foreground movie playback completely smooth.
+  - Converts the fallback WebView bridge to non-blocking `FileReader` `Blob` encoding with `2ms` event-loop yields (`64 KB` chunks, 30-minute timeout for full-length movies) instead of blocking the Chromium renderer thread.
+  - Makes the No-MSE hidden resolver ultra-lightweight by loading `/embed/` first (auto-falling back to `/watch` if embedding is disabled), blocking images/CSS/feeds, and destroying the hidden WebView immediately once the stream URL is captured.
+
+## What's New in 2.4.9
+
+- **No-MSE WebView Progressive MP4 Resolver + Clean InnerTube Headers (`2.4.9` / `versionCode 42`)**:
+  - Adds a hidden, non-MSE `WebView` resolver fallback that disables `MediaSource` before YouTube's `base.js` initializes so YouTube serves a direct, BotGuard-signed progressive `itag=18` MP4 stream (bypassing SABR/UMP `403` errors and `VP9`/`AV1` mismatches), downloaded directly inside WebView or via `Range`.
+  - Removes the mismatched `Origin` header from native InnerTube clients, passes real `visitorData`, prioritizes `ANDROID_VR` (`1.60.19` Quest 3 metadata), preserves exact percent-encoding in `googlevideo.com` URLs, and skips non-downloadable `POST`/`sabr=1`/`ump=1` streams when sniffing.
+
+## What's New in 2.4.8
+
+- **HTTP 403 Fix for Smartphone Offline Video Saving (`2.4.8` / `versionCode 41`)**:
+  - Cascades across all InnerTube clients (`IOS`, `ANDROID_VR`, `ANDROID`, `ANDROID_TESTSUITE`) and all progressive/adaptive MP4 candidates during actual download instead of stopping on the first `HTTP 403`.
+  - Adds automatic 2 MB chunked `Range` fallback whenever `googlevideo.com` rejects an un-ranged `GET` with `403`.
+  - Adds a WebView `fetch()` stream fallback (plus AV1 `itag` filtering and `alr` parameter stripping) so videos save reliably using Chromium's own network stack and session tokens.
 
 ## What's New in 2.4.7
 

@@ -31,31 +31,49 @@ object OfflineVideoDownloader {
         val videoUrl: String,
         val audioUrl: String,
         val userAgent: String,
+        val isProgressive: Boolean,
         val attachCookies: Boolean = false
     )
 
     private data class ClientSpec(
         val clientName: String,
+        val clientIdHeader: String,
         val clientVersion: String,
         val osName: String,
         val osVersion: String,
         val userAgent: String,
         val androidSdkVersion: Int = 0,
         val deviceMake: String = "",
-        val deviceModel: String = ""
+        val deviceModel: String = "",
+        val isWeb: Boolean = false
     )
 
     private val CLIENTS = listOf(
         ClientSpec(
             clientName = "ANDROID_VR",
+            clientIdHeader = "28",
             clientVersion = "1.60.19",
             osName = "Android",
             osVersion = "12L",
             androidSdkVersion = 32,
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         ),
         ClientSpec(
+            clientName = "ANDROID_VR",
+            clientIdHeader = "28",
+            clientVersion = "1.62.27",
+            osName = "Android",
+            osVersion = "12L",
+            androidSdkVersion = 32,
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        ),
+        ClientSpec(
             clientName = "IOS",
+            clientIdHeader = "5",
             clientVersion = "20.10.4",
             osName = "iOS",
             osVersion = "18.3.2.22D82",
@@ -65,6 +83,7 @@ object OfflineVideoDownloader {
         ),
         ClientSpec(
             clientName = "ANDROID",
+            clientIdHeader = "3",
             clientVersion = "20.10.38",
             osName = "Android",
             osVersion = "14",
@@ -73,6 +92,7 @@ object OfflineVideoDownloader {
         ),
         ClientSpec(
             clientName = "ANDROID_TESTSUITE",
+            clientIdHeader = "30",
             clientVersion = "1.9",
             osName = "Android",
             osVersion = "11",
@@ -87,54 +107,129 @@ object OfflineVideoDownloader {
         fallbackTitle: String = "",
         fallbackVideoUrl: String = "",
         fallbackAudioUrl: String = "",
-        fallbackUserAgent: String = ""
+        fallbackUserAgent: String = "",
+        webFetchFallback: ((url: String, outFile: File) -> Unit)? = null,
+        webProgressiveFallback: ((videoId: String, title: String, outFile: File) -> Boolean)? = null
     ): Uri {
-        val resolved = try {
-            resolveBestMp4(videoId)
-        } catch (primaryErr: Exception) {
-            if (isSafeExternalHttpsUrl(fallbackVideoUrl)) {
-                ResolvedVideo(
-                    videoId = videoId,
-                    title = fallbackTitle.ifBlank { "TubeMute_$videoId" },
-                    videoUrl = fallbackVideoUrl,
-                    audioUrl = if (isSafeExternalHttpsUrl(fallbackAudioUrl)) fallbackAudioUrl else "",
-                    userAgent = fallbackUserAgent.ifBlank {
-                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36"
-                    },
-                    attachCookies = true
-                )
-            } else {
-                throw primaryErr
+        val (candidates, resolveErr) = resolveAllCandidates(videoId)
+        var lastError = resolveErr.ifBlank { "No MP4 stream" }
+
+        for (candidate in candidates) {
+            try {
+                return downloadCandidate(context, candidate)
+            } catch (e: Exception) {
+                lastError = e.message ?: lastError
             }
         }
-        val fileName = sanitizeFileName(resolved.title, resolved.videoId)
-        if (resolved.audioUrl.isBlank()) {
-            val conn = openStreamWithRedirects(
-                url = resolved.videoUrl,
-                userAgent = resolved.userAgent,
-                referer = if (resolved.attachCookies) "https://m.youtube.com/" else "",
-                attachWebCookies = resolved.attachCookies,
-                strictHttpsPublic = true
-            )
-            return saveConnectionStreamToMovies(context, conn, fileName)
+
+        val cleanTitle = fallbackTitle.ifBlank { "TubeMute_$videoId" }
+        val fileName = sanitizeFileName(cleanTitle, videoId)
+
+        if (isSafeExternalHttpsUrl(fallbackVideoUrl)) {
+            try {
+                return downloadCandidate(
+                    context,
+                    ResolvedVideo(
+                        videoId = videoId,
+                        title = cleanTitle,
+                        videoUrl = fallbackVideoUrl,
+                        audioUrl = if (isSafeExternalHttpsUrl(fallbackAudioUrl)) fallbackAudioUrl else "",
+                        userAgent = fallbackUserAgent.ifBlank {
+                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36"
+                        },
+                        isProgressive = false,
+                        attachCookies = true
+                    )
+                )
+            } catch (e: Exception) {
+                lastError = e.message ?: lastError
+            }
+            if (webFetchFallback != null) {
+                val cache = context.cacheDir
+                val tag = "${videoId}_web_${System.currentTimeMillis()}"
+                val videoTemp = File(cache, "tm_wv_$tag.mp4")
+                val audioTemp = File(cache, "tm_wa_$tag.m4a")
+                val muxTemp = File(cache, "tm_wm_$tag.mp4")
+                try {
+                    webFetchFallback(fallbackVideoUrl, videoTemp)
+                    if (isSafeExternalHttpsUrl(fallbackAudioUrl)) {
+                        webFetchFallback(fallbackAudioUrl, audioTemp)
+                        muxMp4Tracks(videoTemp, audioTemp, muxTemp)
+                        return saveLocalFileToMovies(context, muxTemp, fileName)
+                    } else {
+                        return saveLocalFileToMovies(context, videoTemp, fileName)
+                    }
+                } catch (webErr: Exception) {
+                    lastError = webErr.message ?: lastError
+                } finally {
+                    videoTemp.delete()
+                    audioTemp.delete()
+                    muxTemp.delete()
+                }
+            }
+        }
+
+        if (webProgressiveFallback != null) {
+            val cache = context.cacheDir
+            val progTemp = File(cache, "tm_wp_${videoId}_${System.currentTimeMillis()}.mp4")
+            try {
+                if (webProgressiveFallback(videoId, cleanTitle, progTemp) &&
+                    progTemp.exists() && progTemp.length() >= 30_000L
+                ) {
+                    return saveLocalFileToMovies(context, progTemp, fileName)
+                }
+            } catch (progErr: Exception) {
+                lastError = progErr.message ?: lastError
+            } finally {
+                progTemp.delete()
+            }
+        }
+
+        throw Exception(lastError)
+    }
+
+    private fun downloadCandidate(context: Context, candidate: ResolvedVideo): Uri {
+        val fileName = sanitizeFileName(candidate.title, candidate.videoId)
+        val referer = if (candidate.attachCookies) "https://m.youtube.com/" else ""
+        val origin = if (candidate.attachCookies) "https://m.youtube.com" else ""
+        if (candidate.audioUrl.isBlank()) {
+            val cache = context.cacheDir
+            val singleTemp = File(cache, "tm_s_${candidate.videoId}_${System.currentTimeMillis()}.mp4")
+            try {
+                downloadStreamWithRangeFallback(
+                    url = candidate.videoUrl,
+                    userAgent = candidate.userAgent,
+                    referer = referer,
+                    origin = origin,
+                    attachCookies = candidate.attachCookies,
+                    outFile = singleTemp
+                )
+                return saveLocalFileToMovies(context, singleTemp, fileName)
+            } finally {
+                singleTemp.delete()
+            }
         }
 
         val cache = context.cacheDir
-        val tag = "${videoId}_${System.currentTimeMillis()}"
+        val tag = "${candidate.videoId}_${System.currentTimeMillis()}"
         val videoTemp = File(cache, "tm_v_$tag.mp4")
         val audioTemp = File(cache, "tm_a_$tag.m4a")
         val muxTemp = File(cache, "tm_m_$tag.mp4")
         try {
-            downloadStreamToTempFile(
-                url = resolved.videoUrl,
-                userAgent = resolved.userAgent,
-                attachCookies = resolved.attachCookies,
+            downloadStreamWithRangeFallback(
+                url = candidate.videoUrl,
+                userAgent = candidate.userAgent,
+                referer = referer,
+                origin = origin,
+                attachCookies = candidate.attachCookies,
                 outFile = videoTemp
             )
-            downloadStreamToTempFile(
-                url = resolved.audioUrl,
-                userAgent = resolved.userAgent,
-                attachCookies = resolved.attachCookies,
+            downloadStreamWithRangeFallback(
+                url = candidate.audioUrl,
+                userAgent = candidate.userAgent,
+                referer = referer,
+                origin = origin,
+                attachCookies = candidate.attachCookies,
                 outFile = audioTemp
             )
             muxMp4Tracks(videoTemp, audioTemp, muxTemp)
@@ -162,6 +257,8 @@ object OfflineVideoDownloader {
             url = mediaUrl,
             userAgent = userAgent.ifBlank { "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" },
             referer = referer,
+            origin = "",
+            rangeHeader = "",
             attachWebCookies = true,
             strictHttpsPublic = true
         )
@@ -228,9 +325,50 @@ object OfflineVideoDownloader {
         return false
     }
 
-    private fun resolveBestMp4(videoId: String): ResolvedVideo {
+    private fun fetchVisitorData(client: ClientSpec): String {
+        return try {
+            val conn = (URL("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("User-Agent", client.userAgent)
+                setRequestProperty("X-YouTube-Client-Name", client.clientIdHeader)
+                setRequestProperty("X-YouTube-Client-Version", client.clientVersion)
+            }
+            try {
+                val payload = JSONObject().apply {
+                    put("context", JSONObject().apply {
+                        put("client", JSONObject().apply {
+                            put("clientName", client.clientName)
+                            put("clientVersion", client.clientVersion)
+                        })
+                    })
+                }
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val txt = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    JSONObject(txt).optJSONObject("responseContext")
+                        ?.optString("visitorData", "")
+                        .orEmpty()
+                } else {
+                    ""
+                }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun resolveAllCandidates(videoId: String): Pair<List<ResolvedVideo>, String> {
         var lastError = "Stream unavailable"
-        var adaptiveCandidate: ResolvedVideo? = null
+        val progressiveList = mutableListOf<ResolvedVideo>()
+        val adaptiveList = mutableListOf<ResolvedVideo>()
+        val visitorData = fetchVisitorData(CLIENTS.first())
 
         for (client in CLIENTS) {
             try {
@@ -242,7 +380,14 @@ object OfflineVideoDownloader {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("User-Agent", client.userAgent)
-                    setRequestProperty("Origin", "https://www.youtube.com")
+                    if (client.isWeb) {
+                        setRequestProperty("Origin", "https://www.youtube.com")
+                    }
+                    if (visitorData.isNotBlank()) {
+                        setRequestProperty("X-Goog-Visitor-Id", visitorData)
+                    }
+                    setRequestProperty("X-YouTube-Client-Name", client.clientIdHeader)
+                    setRequestProperty("X-YouTube-Client-Version", client.clientVersion)
                 }
                 try {
                     val clientObj = JSONObject().apply {
@@ -258,6 +403,9 @@ object OfflineVideoDownloader {
                         }
                         if (client.deviceModel.isNotBlank()) {
                             put("deviceModel", client.deviceModel)
+                        }
+                        if (visitorData.isNotBlank()) {
+                            put("visitorData", visitorData)
                         }
                     }
                     val body = JSONObject().apply {
@@ -288,28 +436,32 @@ object OfflineVideoDownloader {
                     val formats = streamingData?.optJSONArray("formats")
                     val progressiveUrl = pickProgressiveMp4(formats)
                     if (progressiveUrl.isNotBlank()) {
-                        return ResolvedVideo(
-                            videoId = videoId,
-                            title = title,
-                            videoUrl = progressiveUrl,
-                            audioUrl = "",
-                            userAgent = client.userAgent
+                        progressiveList.add(
+                            ResolvedVideo(
+                                videoId = videoId,
+                                title = title,
+                                videoUrl = progressiveUrl,
+                                audioUrl = "",
+                                userAgent = client.userAgent,
+                                isProgressive = true
+                            )
                         )
                     }
-                    if (adaptiveCandidate == null) {
-                        val adaptive = streamingData?.optJSONArray("adaptiveFormats")
-                        val pair = pickAdaptiveMp4Pair(adaptive)
-                        if (pair != null) {
-                            adaptiveCandidate = ResolvedVideo(
+                    val adaptive = streamingData?.optJSONArray("adaptiveFormats")
+                    val pair = pickAdaptiveMp4Pair(adaptive)
+                    if (pair != null) {
+                        adaptiveList.add(
+                            ResolvedVideo(
                                 videoId = videoId,
                                 title = title,
                                 videoUrl = pair.first,
                                 audioUrl = pair.second,
-                                userAgent = client.userAgent
+                                userAgent = client.userAgent,
+                                isProgressive = false
                             )
-                        } else {
-                            lastError = "No MP4 stream"
-                        }
+                        )
+                    } else if (progressiveUrl.isBlank()) {
+                        lastError = "No MP4 stream"
                     }
                 } finally {
                     conn.disconnect()
@@ -318,10 +470,7 @@ object OfflineVideoDownloader {
                 lastError = e.message ?: "Network error"
             }
         }
-        if (adaptiveCandidate != null) {
-            return adaptiveCandidate
-        }
-        throw Exception(lastError)
+        return (progressiveList + adaptiveList) to lastError
     }
 
     private fun pickProgressiveMp4(formats: JSONArray?): String {
@@ -390,37 +539,98 @@ object OfflineVideoDownloader {
         return chosenVideo to bestAudioUrl
     }
 
-    private fun downloadStreamToTempFile(
+    fun downloadStreamWithRangeFallback(
         url: String,
         userAgent: String,
+        referer: String,
+        origin: String,
         attachCookies: Boolean,
         outFile: File
     ) {
-        val conn = openStreamWithRedirects(
-            url = url,
-            userAgent = userAgent,
-            referer = if (attachCookies) "https://m.youtube.com/" else "",
-            attachWebCookies = attachCookies,
-            strictHttpsPublic = true
-        )
         try {
-            var total = 0L
-            FileOutputStream(outFile).use { output ->
-                conn.inputStream.use { input ->
-                    val buf = ByteArray(16384)
-                    while (true) {
-                        val r = input.read(buf)
-                        if (r <= 0) break
-                        output.write(buf, 0, r)
-                        total += r
+            val conn = openStreamWithRedirects(
+                url = url,
+                userAgent = userAgent,
+                referer = referer,
+                origin = origin,
+                rangeHeader = "",
+                attachWebCookies = attachCookies,
+                strictHttpsPublic = true
+            )
+            try {
+                var total = 0L
+                FileOutputStream(outFile).use { output ->
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            output.write(buf, 0, r)
+                            total += r
+                        }
                     }
                 }
+                if (total < 10_000L) {
+                    throw Exception("Incomplete media stream")
+                }
+                return
+            } finally {
+                conn.disconnect()
             }
-            if (total < 10_000L) {
-                throw Exception("Incomplete media stream")
+        } catch (firstErr: Exception) {
+            if (!firstErr.message.orEmpty().contains("403")) {
+                throw firstErr
             }
-        } finally {
-            conn.disconnect()
+        }
+
+        // Retry with explicit Range chunks (2 MB per chunk), which avoids some CDN 403 rejections.
+        val chunkSize = 2L * 1024L * 1024L
+        var offset = 0L
+        var total = 0L
+        FileOutputStream(outFile).use { output ->
+            while (true) {
+                val end = offset + chunkSize - 1L
+                val conn = try {
+                    openStreamWithRedirects(
+                        url = url,
+                        userAgent = userAgent,
+                        referer = referer,
+                        origin = origin,
+                        rangeHeader = "bytes=$offset-$end",
+                        attachWebCookies = attachCookies,
+                        strictHttpsPublic = true
+                    )
+                } catch (chunkErr: Exception) {
+                    if (offset > 0L && chunkErr.message.orEmpty().contains("416")) {
+                        break
+                    }
+                    throw chunkErr
+                }
+                var chunkRead = 0L
+                val contentRange = conn.getHeaderField("Content-Range").orEmpty()
+                try {
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            output.write(buf, 0, r)
+                            chunkRead += r
+                            total += r
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                if (chunkRead <= 0L) break
+                val totalExpected = contentRange.substringAfter('/', "").toLongOrNull()
+                offset += chunkRead
+                if (totalExpected != null && offset >= totalExpected) break
+                if (chunkRead < chunkSize && contentRange.isBlank()) break
+            }
+        }
+        if (total < 10_000L) {
+            throw Exception("Incomplete media stream")
         }
     }
 
@@ -542,6 +752,8 @@ object OfflineVideoDownloader {
         url: String,
         userAgent: String,
         referer: String,
+        origin: String,
+        rangeHeader: String,
         attachWebCookies: Boolean,
         strictHttpsPublic: Boolean
     ): HttpURLConnection {
@@ -556,8 +768,14 @@ object OfflineVideoDownloader {
                 readTimeout = 60000
                 setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "*/*")
+                if (rangeHeader.isNotBlank()) {
+                    setRequestProperty("Range", rangeHeader)
+                }
                 if (referer.isNotBlank() && hop == 0) {
                     setRequestProperty("Referer", referer)
+                }
+                if (origin.isNotBlank() && hop == 0) {
+                    setRequestProperty("Origin", origin)
                 }
                 if (attachWebCookies) {
                     val cookie = try {

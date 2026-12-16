@@ -48,14 +48,22 @@ import android.widget.MediaController
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import android.util.Base64
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -184,9 +192,22 @@ class MainActivity : Activity() {
     private var currentWebUserAgent = ""
     private val promptedExternalMediaUrls = mutableSetOf<String>()
     private val downloadingExternalMediaUrls = mutableSetOf<String>()
+    private class FetchTransfer(
+        val out: FileOutputStream,
+        val latch: CountDownLatch,
+        @Volatile var ok: Boolean = false,
+        @Volatile var error: String = "",
+        var closed: Boolean = false
+    )
+
+    private val activeFetchTransfers = ConcurrentHashMap<String, FetchTransfer>()
+    private val activeHiddenViews = ConcurrentHashMap<String, WebView>()
+    private val activeHiddenLatches = ConcurrentHashMap<String, CountDownLatch>()
+
     @Volatile private var lastSniffedMp4Url = ""
     @Volatile private var lastSniffedPageUrl = ""
     @Volatile private var lastSniffedYtVideoId = ""
+    @Volatile private var lastSniffedYtVideoItag = 0
     @Volatile private var lastSniffedYtVideoUrl = ""
     @Volatile private var lastSniffedYtAudioUrl = ""
     private var offlineOverlay: FrameLayout? = null
@@ -215,9 +236,9 @@ class MainActivity : Activity() {
     private val appVersionName: String
         get() = try {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.7"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.10"
         } catch (_: Exception) {
-            "2.4.7"
+            "2.4.10"
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2033,20 +2054,36 @@ class MainActivity : Activity() {
                         reqHost.endsWith("googlevideo.com") && reqUrl.contains("/videoplayback") &&
                         !reqUrl.contains("source=yt_live_broadcast") && !reqUrl.contains("&live=1")
                     ) {
+                        val method = request?.method ?: "GET"
+                        val lowerReq = reqUrl.lowercase(Locale.ROOT)
+                        val isDirectGet = method.equals("GET", ignoreCase = true) &&
+                            !lowerReq.contains("sabr=1") &&
+                            !lowerReq.contains("ump=1")
                         val activeVid = extractYouTubeVideoId(currentWebUrl)
-                        if (activeVid.isNotBlank()) {
-                            val lowerReq = reqUrl.lowercase(Locale.ROOT)
-                            val isMp4Video = lowerReq.contains("mime=video/mp4") || lowerReq.contains("mime=video%2fmp4")
+                        if (isDirectGet && activeVid.isNotBlank()) {
+                            val itag = request?.url?.getQueryParameter("itag")?.toIntOrNull() ?: 0
+                            val isAv1 = itag in 394..402 || itag == 571 || itag in 694..702
+                            val isMp4Video = !isAv1 &&
+                                (lowerReq.contains("mime=video/mp4") || lowerReq.contains("mime=video%2fmp4"))
                             val isMp4Audio = lowerReq.contains("mime=audio/mp4") || lowerReq.contains("mime=audio%2fmp4")
                             if (isMp4Video || isMp4Audio) {
                                 val cleaned = cleanYouTubePlaybackUrl(reqUrl)
                                 if (lastSniffedYtVideoId != activeVid) {
                                     lastSniffedYtVideoId = activeVid
+                                    lastSniffedYtVideoItag = 0
                                     lastSniffedYtVideoUrl = ""
                                     lastSniffedYtAudioUrl = ""
                                 }
-                                if (isMp4Video && lastSniffedYtVideoUrl.isBlank()) {
-                                    lastSniffedYtVideoUrl = cleaned
+                                if (isMp4Video) {
+                                    val isPreferredAvc = itag in listOf(18, 134, 133, 135, 136, 137)
+                                    val curPreferred = lastSniffedYtVideoItag in listOf(18, 134, 133, 135, 136, 137)
+                                    if (lastSniffedYtVideoUrl.isBlank() ||
+                                        (itag == 18 && lastSniffedYtVideoItag != 18) ||
+                                        (isPreferredAvc && !curPreferred)
+                                    ) {
+                                        lastSniffedYtVideoUrl = cleaned
+                                        lastSniffedYtVideoItag = itag
+                                    }
                                 } else if (isMp4Audio && lastSniffedYtAudioUrl.isBlank()) {
                                     lastSniffedYtAudioUrl = cleaned
                                 }
@@ -2192,16 +2229,459 @@ class MainActivity : Activity() {
     }
 
     private fun cleanYouTubePlaybackUrl(rawUrl: String): String {
-        val uri = try { Uri.parse(rawUrl) } catch (_: Exception) { return rawUrl }
-        val builder = uri.buildUpon().clearQuery()
-        val dropKeys = setOf("range", "rn", "rbuf", "ump", "srfvp")
-        for (key in uri.queryParameterNames) {
-            if (key.lowercase(Locale.ROOT) in dropKeys) continue
-            for (v in uri.getQueryParameters(key)) {
-                builder.appendQueryParameter(key, v)
+        val qIdx = rawUrl.indexOf('?')
+        if (qIdx < 0) return rawUrl
+        val base = rawUrl.substring(0, qIdx)
+        val query = rawUrl.substring(qIdx + 1)
+        val dropKeys = setOf("range", "rn", "rbuf", "ump", "srfvp", "alr")
+        val kept = query.split('&').filter { part ->
+            if (part.isBlank()) {
+                false
+            } else {
+                val eq = part.indexOf('=')
+                val rawKey = if (eq >= 0) part.substring(0, eq) else part
+                val key = try {
+                    Uri.decode(rawKey).lowercase(Locale.ROOT)
+                } catch (_: Exception) {
+                    rawKey.lowercase(Locale.ROOT)
+                }
+                key !in dropKeys
             }
         }
-        return builder.build().toString()
+        return if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+    }
+
+    private fun downloadStreamViaWebView(
+        url: String,
+        outFile: File,
+        targetWebView: WebView? = webView,
+        bridgeName: String = "TubeMuteBridge"
+    ) {
+        if (isFinishing || !OfflineVideoDownloader.isSafeExternalHttpsUrl(url)) {
+            throw Exception("Invalid media URL")
+        }
+        val host = try {
+            Uri.parse(url).host?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (!host.endsWith("googlevideo.com")) {
+            throw Exception("Unsupported media host")
+        }
+        val transferId = UUID.randomUUID().toString()
+        val out = FileOutputStream(outFile)
+        val transfer = FetchTransfer(out = out, latch = CountDownLatch(1))
+        activeFetchTransfers[transferId] = transfer
+
+        val quotedUrl = JSONObject.quote(url)
+        val quotedId = JSONObject.quote(transferId)
+        val js = """
+            (async function(u, id) {
+              var bridge = window['$bridgeName'];
+              if (!bridge) return;
+              function sendChunk(bytes) {
+                return new Promise(function(resolve) {
+                  var step = 65536;
+                  var i = 0;
+                  function next() {
+                    if (i >= bytes.length) { resolve(); return; }
+                    var slice = bytes.subarray(i, Math.min(i + step, bytes.length));
+                    i += step;
+                    var fr = new FileReader();
+                    fr.onload = function() {
+                      var res = fr.result || '';
+                      var comma = res.indexOf(',');
+                      if (comma !== -1) bridge.onMediaChunk(id, res.slice(comma + 1));
+                      setTimeout(next, 2);
+                    };
+                    fr.onerror = function() { setTimeout(next, 2); };
+                    fr.readAsDataURL(new Blob([slice]));
+                  }
+                  next();
+                });
+              }
+              try {
+                var res = await fetch(u, { credentials: 'omit' });
+                if (res.status === 403) {
+                  var chunk = 2 * 1024 * 1024;
+                  var start = 0;
+                  var total = -1;
+                  while (total < 0 || start < total) {
+                    var end = total > 0 ? Math.min(start + chunk - 1, total - 1) : (start + chunk - 1);
+                    var sep = u.indexOf('?') >= 0 ? '&' : '?';
+                    var r = await fetch(u + sep + 'range=' + start + '-' + end, { credentials: 'omit' });
+                    if (!r.ok) {
+                      bridge.onMediaEnd(id, false, 'HTTP ' + r.status);
+                      return;
+                    }
+                    var buf = new Uint8Array(await r.arrayBuffer());
+                    if (buf.length === 0) break;
+                    await sendChunk(buf);
+                    start += buf.length;
+                    if (buf.length < chunk) break;
+                  }
+                  bridge.onMediaEnd(id, true, '');
+                  return;
+                }
+                if (!res.ok) {
+                  bridge.onMediaEnd(id, false, 'HTTP ' + res.status);
+                  return;
+                }
+                var reader = res.body && res.body.getReader ? res.body.getReader() : null;
+                if (!reader) {
+                  var full = new Uint8Array(await res.arrayBuffer());
+                  await sendChunk(full);
+                  bridge.onMediaEnd(id, true, '');
+                  return;
+                }
+                while (true) {
+                  var part = await reader.read();
+                  if (part.done) break;
+                  if (part.value && part.value.length > 0) {
+                    await sendChunk(part.value);
+                  }
+                }
+                bridge.onMediaEnd(id, true, '');
+              } catch (e) {
+                try {
+                  bridge.onMediaEnd(id, false, String(e && e.message ? e.message : e));
+                } catch (_) {}
+              }
+            })($quotedUrl, $quotedId);
+        """.trimIndent()
+
+        try {
+            runOnUiThread {
+                val player = targetWebView
+                if (isFinishing || player == null) {
+                    synchronized(transfer) {
+                        if (!transfer.closed) {
+                            transfer.closed = true
+                            try { transfer.out.close() } catch (_: Exception) {}
+                        }
+                    }
+                    transfer.error = "WebView unavailable"
+                    transfer.ok = false
+                    transfer.latch.countDown()
+                } else {
+                    player.evaluateJavascript(js, null)
+                }
+            }
+            val finished = transfer.latch.await(1800L, TimeUnit.SECONDS)
+            if (!finished) {
+                throw Exception("WebView fetch timeout")
+            }
+            if (!transfer.ok) {
+                throw Exception(transfer.error.ifBlank { "WebView fetch failed" })
+            }
+            if (!outFile.exists() || outFile.length() < 10_000L) {
+                throw Exception("Empty media stream")
+            }
+        } finally {
+            activeFetchTransfers.remove(transferId)
+            synchronized(transfer) {
+                if (!transfer.closed) {
+                    transfer.closed = true
+                    try { transfer.out.flush() } catch (_: Exception) {}
+                    try { transfer.out.close() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun resolveAndDownloadViaNoMseWebView(videoId: String, outFile: File): Boolean {
+        if (isFinishing) return false
+        val resolveId = UUID.randomUUID().toString()
+        val urlLatch = CountDownLatch(1)
+        activeHiddenLatches[resolveId] = urlLatch
+        val resolvedUrlRef = AtomicReference<String?>(null)
+        val sniffedBackupRef = AtomicReference<String?>(null)
+        val hiddenUaRef = AtomicReference<String>(currentWebUserAgent)
+        val hiddenViewRef = AtomicReference<WebView?>(null)
+        val switchedToWatch = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val noMsePrefixJs = """
+            try{Object.defineProperty(window,'MediaSource',{value:undefined,writable:false,configurable:false});}catch(e){}
+            try{Object.defineProperty(window,'WebKitMediaSource',{value:undefined,writable:false,configurable:false});}catch(e){}
+            try{Object.defineProperty(window,'ManagedMediaSource',{value:undefined,writable:false,configurable:false});}catch(e){}
+        """.trimIndent().replace("\n", "")
+
+        fun destroyHiddenResolverView() {
+            activeHiddenLatches.remove(resolveId)
+            val viewToDestroy = activeHiddenViews.remove(resolveId) ?: hiddenViewRef.getAndSet(null)
+            if (viewToDestroy != null) {
+                runOnUiThread {
+                    try {
+                        viewToDestroy.stopLoading()
+                        rootContainer?.removeView(viewToDestroy)
+                        viewToDestroy.removeAllViews()
+                        viewToDestroy.destroy()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        try {
+            runOnUiThread {
+                val container = rootContainer
+                if (isFinishing || container == null) {
+                    urlLatch.countDown()
+                    return@runOnUiThread
+                }
+                val hidden = WebView(this).apply {
+                    alpha = 0f
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    layoutParams = FrameLayout.LayoutParams(1, 1)
+                }
+                hiddenViewRef.set(hidden)
+                activeHiddenViews[resolveId] = hidden
+                container.addView(hidden)
+
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    cm.setAcceptThirdPartyCookies(hidden, true)
+                }
+                val st = hidden.settings
+                st.javaScriptEnabled = true
+                st.domStorageEnabled = true
+                st.databaseEnabled = true
+                st.loadsImagesAutomatically = false
+                st.mediaPlaybackRequiresUserGesture = false
+                st.cacheMode = WebSettings.LOAD_NO_CACHE
+                val ua = st.userAgentString.orEmpty()
+                    .replace(Regex(";\\s*wv(?=\\s*[;)])"), "")
+                    .replace("Version/4.0 ", "")
+                if (ua.isNotBlank()) {
+                    st.userAgentString = ua
+                    hiddenUaRef.set(ua)
+                }
+
+                val bridge = object {
+                    @JavascriptInterface
+                    fun onProgressiveUrl(rawUrl: String?) {
+                        val candidate = rawUrl?.trim().orEmpty()
+                        if (!OfflineVideoDownloader.isSafeExternalHttpsUrl(candidate)) return
+                        val lower = candidate.lowercase(Locale.ROOT)
+                        if (!lower.contains("googlevideo.com/videoplayback")) return
+                        if (lower.contains("sabr=1") || lower.contains("ump=1")) return
+                        val cleaned = cleanYouTubePlaybackUrl(candidate)
+                        if (resolvedUrlRef.compareAndSet(null, cleaned)) {
+                            urlLatch.countDown()
+                        }
+                    }
+
+                    @JavascriptInterface
+                    fun onEmbedUnavailable() {
+                        if (switchedToWatch.compareAndSet(false, true)) {
+                            runOnUiThread {
+                                val hv = hiddenViewRef.get()
+                                if (hv != null && !isFinishing) {
+                                    hv.loadUrl("https://m.youtube.com/watch?v=${Uri.encode(videoId)}")
+                                }
+                            }
+                        }
+                    }
+                }
+                hidden.addJavascriptInterface(bridge, "TubeMuteHiddenBridge")
+
+                hidden.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            val reqHost = request?.url?.host?.lowercase(Locale.ROOT).orEmpty()
+                            val lowerReq = reqUrl.lowercase(Locale.ROOT)
+                            if (isBlockedAdOrCasinoHost(reqHost) || isBlockedAdUrl(reqUrl)) {
+                                val isJson = lowerReq.contains("/youtubei/") ||
+                                    lowerReq.contains("/get_midroll_info") ||
+                                    lowerReq.contains("alt=json")
+                                return WebResourceResponse(
+                                    if (isJson) "application/json" else "text/plain",
+                                    "utf-8",
+                                    200,
+                                    "OK",
+                                    mapOf("Access-Control-Allow-Origin" to "*"),
+                                    ByteArrayInputStream((if (isJson) "{}" else "").toByteArray(Charsets.UTF_8))
+                                )
+                            }
+                            val pathNoQuery = lowerReq.substringBefore('?')
+                            if (reqHost.endsWith("ggpht.com") ||
+                                reqHost.endsWith("googleusercontent.com") ||
+                                (reqHost.endsWith("ytimg.com") && !lowerReq.contains("/base.js")) ||
+                                pathNoQuery.endsWith(".css") ||
+                                pathNoQuery.endsWith(".woff") ||
+                                pathNoQuery.endsWith(".woff2") ||
+                                pathNoQuery.endsWith(".png") ||
+                                pathNoQuery.endsWith(".jpg") ||
+                                pathNoQuery.endsWith(".webp") ||
+                                lowerReq.contains("/youtubei/v1/next") ||
+                                lowerReq.contains("/youtubei/v1/browse") ||
+                                lowerReq.contains("/youtubei/v1/guide") ||
+                                lowerReq.contains("/youtubei/v1/log_event")
+                            ) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    200,
+                                    "OK",
+                                    mapOf("Access-Control-Allow-Origin" to "*"),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
+                            if ((reqHost.endsWith("youtube.com") || reqHost.endsWith("ytimg.com")) &&
+                                reqUrl.contains("/base.js") &&
+                                OfflineVideoDownloader.isSafeExternalHttpsUrl(reqUrl)
+                            ) {
+                                try {
+                                    val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
+                                        connectTimeout = 8000
+                                        readTimeout = 15000
+                                        setRequestProperty("User-Agent", hiddenUaRef.get())
+                                    }
+                                    try {
+                                        if (conn.responseCode in 200..299) {
+                                            val bodyBytes = conn.inputStream.use { inp ->
+                                                val bos = ByteArrayOutputStream()
+                                                val buf = ByteArray(16384)
+                                                while (true) {
+                                                    val r = inp.read(buf)
+                                                    if (r <= 0) break
+                                                    bos.write(buf, 0, r)
+                                                }
+                                                bos.toByteArray()
+                                            }
+                                            val prefixBytes = (noMsePrefixJs + "\n").toByteArray(Charsets.UTF_8)
+                                            val combined = ByteArray(prefixBytes.size + bodyBytes.size)
+                                            System.arraycopy(prefixBytes, 0, combined, 0, prefixBytes.size)
+                                            System.arraycopy(bodyBytes, 0, combined, prefixBytes.size, bodyBytes.size)
+                                            return WebResourceResponse(
+                                                "application/javascript",
+                                                "utf-8",
+                                                200,
+                                                "OK",
+                                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                                ByteArrayInputStream(combined)
+                                            )
+                                        }
+                                    } finally {
+                                        conn.disconnect()
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            }
+                            if (reqHost.endsWith("googlevideo.com") && reqUrl.contains("/videoplayback") &&
+                                !reqUrl.contains("source=yt_live_broadcast") && !reqUrl.contains("&live=1")
+                            ) {
+                                val method = request?.method ?: "GET"
+                                if (method.equals("GET", ignoreCase = true) &&
+                                    !lowerReq.contains("sabr=1") && !lowerReq.contains("ump=1") &&
+                                    (lowerReq.contains("mime=video/mp4") || lowerReq.contains("mime=video%2fmp4"))
+                                ) {
+                                    val itag = request?.url?.getQueryParameter("itag")?.toIntOrNull() ?: 0
+                                    val isAv1 = itag in 394..402 || itag == 571 || itag in 694..702
+                                    if (!isAv1) {
+                                        val cleaned = cleanYouTubePlaybackUrl(reqUrl)
+                                        if (itag == 18 || sniffedBackupRef.get() == null) {
+                                            sniffedBackupRef.set(cleaned)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return null
+                    }
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        view?.evaluateJavascript(noMsePrefixJs, null)
+                        injectYouTubeAdGuard(view)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        view?.evaluateJavascript(noMsePrefixJs, null)
+                        injectYouTubeAdGuard(view)
+                        val pollJs = """
+                            (function() {
+                              if (window.__tmHiddenPoll) return;
+                              window.__tmHiddenPoll = true;
+                              var ticks = 0;
+                              var timer = setInterval(function() {
+                                ticks++;
+                                if (ticks > 55) { clearInterval(timer); return; }
+                                if (location.pathname.indexOf('/embed/') === 0 && document.querySelector('.ytp-error')) {
+                                  clearInterval(timer);
+                                  if (window.TubeMuteHiddenBridge) window.TubeMuteHiddenBridge.onEmbedUnavailable();
+                                  return;
+                                }
+                                var ad = document.querySelector('.ad-showing');
+                                var vids = document.querySelectorAll('video');
+                                for (var i = 0; i < vids.length; i++) {
+                                  var v = vids[i];
+                                  try { v.muted = true; } catch (e) {}
+                                  if (ad) {
+                                    try { if (isFinite(v.duration) && v.duration > 1 && v.currentTime < v.duration - 0.3) v.currentTime = v.duration - 0.1; } catch (e) {}
+                                    continue;
+                                  }
+                                  var s = v.currentSrc || v.src || '';
+                                  if (s.indexOf('https://') === 0 && s.indexOf('googlevideo.com/videoplayback') !== -1 &&
+                                      s.indexOf('sabr=1') === -1 && s.indexOf('ump=1') === -1) {
+                                    try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {}
+                                    clearInterval(timer);
+                                    if (window.TubeMuteHiddenBridge) window.TubeMuteHiddenBridge.onProgressiveUrl(s);
+                                    return;
+                                  }
+                                  if (v.paused) {
+                                    try { var p = v.play(); if (p && p.catch) p.catch(function(){}); } catch (e) {}
+                                  }
+                                }
+                                var playBtn = document.querySelector('button.ytp-large-play-button, .ytm-autonav-play-button, button[aria-label*="Play"]');
+                                if (playBtn) { try { playBtn.click(); } catch (e) {} }
+                              }, 300);
+                            })();
+                        """.trimIndent()
+                        view?.evaluateJavascript(pollJs, null)
+                    }
+                }
+                hidden.loadUrl("https://www.youtube.com/embed/${Uri.encode(videoId)}?autoplay=1&mute=1&playsinline=1")
+            }
+
+            urlLatch.await(16L, TimeUnit.SECONDS)
+            val resolvedUrl = resolvedUrlRef.get() ?: sniffedBackupRef.get()
+            destroyHiddenResolverView()
+            if (resolvedUrl.isNullOrBlank() || isFinishing) return false
+
+            try {
+                OfflineVideoDownloader.downloadStreamWithRangeFallback(
+                    url = resolvedUrl,
+                    userAgent = hiddenUaRef.get(),
+                    referer = "https://m.youtube.com/",
+                    origin = "https://m.youtube.com",
+                    attachCookies = true,
+                    outFile = outFile
+                )
+                if (outFile.exists() && outFile.length() >= 30_000L) {
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+
+            downloadStreamViaWebView(
+                url = resolvedUrl,
+                outFile = outFile,
+                targetWebView = webView,
+                bridgeName = "TubeMuteBridge"
+            )
+            return outFile.exists() && outFile.length() >= 30_000L
+        } finally {
+            destroyHiddenResolverView()
+        }
     }
 
     private fun startOfflineVideoDownload(videoId: String) {
@@ -2210,7 +2690,11 @@ class MainActivity : Activity() {
         Toast.makeText(this, R.string.video_download_started, Toast.LENGTH_SHORT).show()
         val fallbackTitle = webView?.title.orEmpty()
         val fallbackVideoUrl = if (lastSniffedYtVideoId == videoId) lastSniffedYtVideoUrl else ""
-        val fallbackAudioUrl = if (lastSniffedYtVideoId == videoId) lastSniffedYtAudioUrl else ""
+        val fallbackAudioUrl = if (lastSniffedYtVideoId == videoId && lastSniffedYtVideoItag != 18) {
+            lastSniffedYtAudioUrl
+        } else {
+            ""
+        }
         val fallbackUa = currentWebUserAgent
         thread {
             try {
@@ -2220,7 +2704,9 @@ class MainActivity : Activity() {
                     fallbackTitle = fallbackTitle,
                     fallbackVideoUrl = fallbackVideoUrl,
                     fallbackAudioUrl = fallbackAudioUrl,
-                    fallbackUserAgent = fallbackUa
+                    fallbackUserAgent = fallbackUa,
+                    webFetchFallback = { url, outFile -> downloadStreamViaWebView(url, outFile) },
+                    webProgressiveFallback = { vid, _, outFile -> resolveAndDownloadViaNoMseWebView(vid, outFile) }
                 )
                 runOnUiThread {
                     downloadingVideoIds.remove(videoId)
@@ -2343,8 +2829,8 @@ class MainActivity : Activity() {
         promoBannerView = bar
     }
 
-    private fun injectYouTubeAdGuard() {
-        val player = webView ?: return
+    private fun injectYouTubeAdGuard(targetWebView: WebView? = webView) {
+        val player = targetWebView ?: return
         val isTv = !isSmartphoneDevice()
         val js = """
             (function() {
@@ -2734,6 +3220,52 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+        @JavascriptInterface
+        fun onMediaChunk(transferId: String?, base64Chunk: String?) {
+            if (transferId.isNullOrBlank() || base64Chunk.isNullOrEmpty()) return
+            val transfer = activeFetchTransfers[transferId] ?: return
+            try {
+                val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+                if (bytes.isNotEmpty()) {
+                    synchronized(transfer) {
+                        if (!transfer.closed) {
+                            transfer.out.write(bytes)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                transfer.error = e.message ?: "Chunk write error"
+                transfer.ok = false
+                synchronized(transfer) {
+                    if (!transfer.closed) {
+                        transfer.closed = true
+                        try { transfer.out.close() } catch (_: Exception) {}
+                    }
+                }
+                transfer.latch.countDown()
+            }
+        }
+
+        @JavascriptInterface
+        fun onMediaEnd(transferId: String?, success: Boolean, errMsg: String?) {
+            if (transferId.isNullOrBlank()) return
+            val transfer = activeFetchTransfers[transferId] ?: return
+            synchronized(transfer) {
+                if (!transfer.closed) {
+                    transfer.closed = true
+                    try { transfer.out.flush() } catch (_: Exception) {}
+                    try { transfer.out.close() } catch (_: Exception) {}
+                }
+            }
+            if (transfer.error.isBlank()) {
+                transfer.ok = success
+                if (!success) {
+                    transfer.error = errMsg?.takeIf { it.isNotBlank() } ?: "WebView fetch error"
+                }
+            }
+            transfer.latch.countDown()
+        }
     }
 
     private fun sameUrlOrigin(a: String, b: String): Boolean {
@@ -3112,6 +3644,32 @@ class MainActivity : Activity() {
         tvAuthScanRunnable = null
         videoPromptRunnable?.let { mainHandler.removeCallbacks(it) }
         videoPromptRunnable = null
+        for (latch in activeHiddenLatches.values) {
+            latch.countDown()
+        }
+        activeHiddenLatches.clear()
+        for (hv in activeHiddenViews.values) {
+            try {
+                hv.stopLoading()
+                hv.loadUrl("about:blank")
+                rootContainer?.removeView(hv)
+                hv.removeAllViews()
+                hv.destroy()
+            } catch (_: Exception) {}
+        }
+        activeHiddenViews.clear()
+        for (transfer in activeFetchTransfers.values) {
+            transfer.ok = false
+            transfer.error = "Cancelled"
+            synchronized(transfer) {
+                if (!transfer.closed) {
+                    transfer.closed = true
+                    try { transfer.out.close() } catch (_: Exception) {}
+                }
+            }
+            transfer.latch.countDown()
+        }
+        activeFetchTransfers.clear()
         closeOfflineVideoPlayer(resumeWeb = false)
         flushWebCookies()
         customViewCallback?.onCustomViewHidden()
