@@ -1,6 +1,21 @@
-# TubeMute 2.4.10
+# TubeMute 2.4.11
 
 TubeMute is an Android TV / Google TV / Android application with server-managed access, GitHub Releases updates, ad-free YouTube & external video browsing on smartphones, and offline MP4 saving.
+
+## What's New in 2.4.11
+
+- **One-Tap In-App Updates on Phone & TV (`2.4.11` / `versionCode 44`)**:
+  - Downloads APK updates directly inside TubeMute with a live progress dialog (no browser hunting in Downloads, no Google Play, and no Downloader app needed on TV) and automatically launches Android's package installer via a lightweight built-in `ApkFileProvider`.
+  - Automatically resumes installation after enabling unknown-source permission once on Android 8+.
+- **Ukrainian Default Language + Switcher**:
+  - Defaults the app interface and Settings to Ukrainian even when the device system language is Russian, with a language switcher (`Українська / English / Русский`) in Settings.
+- **Clean TV Start Screen & Zero Playback Overlays**:
+  - Removes the permanent top-right Settings badge from video playback and replaces it with a crisp D-Pad TV Start Screen (`Watch YouTube`, `Settings`, `TubeMute PRO`, and dynamic `Update` button). Hold `Back` or press `Menu` anytime during playback to open Settings.
+- **TV First-Block Ad Focus Trap Fix**:
+  - Strips ad/promoted cards from YouTube `/youtubei/v1/browse` and `/search` JSON feeds before TV focus layout runs, stops collapsing `ytlr-ad-slot-renderer` into a zero-size D-Pad trap, and automatically evicts focus forward if an ad slot appears.
+- **Easy TV PRO Payment + Editable `/tm` Page (`server/tubemute-access-api.php` v2.4.11)**:
+  - TV PRO/paywall dialogs now guide users to open `https://uaserver.pp.ua/tm` on a smartphone or computer using the same email.
+  - Added an editable **PRO payment block** (with HTML and shortcode support) right inside **WP Admin → TubeMute** for `https://uaserver.pp.ua/tm`, plus `[tubemute_pro]` and `[tubemute_download]` shortcodes.
 
 ## What's New in 2.4.10
 

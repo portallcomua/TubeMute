@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -45,6 +46,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.MediaController
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
@@ -63,6 +65,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -76,6 +79,7 @@ class MainActivity : Activity() {
             "https://api.github.com/repos/portallcomua/TubeMute/releases/latest"
         private const val DEFAULT_PAYMENT_URL = ""
         private const val PREFS = "TubeMutePrefs"
+        private const val APP_LANG_KEY = "app_lang"
         private const val EMAIL_KEY = "user_email"
         private const val DEVICE_UUID_KEY = "device_uuid"
         private const val CACHE_EMAIL_KEY = "cache_email"
@@ -171,7 +175,20 @@ class MainActivity : Activity() {
     private var currentPromoCta = ""
     private var promoBannerView: LinearLayout? = null
     private var promoDismissedThisSession = false
-    private var tvSettingsBadge: TextView? = null
+    private var tvStartScreen: FrameLayout? = null
+    private var tvStartSubtitleView: TextView? = null
+    private var tvStartUpdateBtn: TextView? = null
+    private var tvStartWatchBtn: TextView? = null
+    private var tvStartPromoContainer: FrameLayout? = null
+    private var tvPlayerLoaded = false
+    private var smartphoneControlsBar: LinearLayout? = null
+    private var availableUpdateVersion = ""
+    private var availableUpdateApkUrl = ""
+    private var availableUpdateReleaseUrl = ""
+    private var pendingUpdateApkFile: File? = null
+    private var awaitingInstallPermission = false
+    private var updateDownloadCancelFlag: AtomicBoolean? = null
+    private var updateProgressDialog: AlertDialog? = null
     private var tvAuthHelperBar: LinearLayout? = null
     private var tvAuthInputBtn: TextView? = null
     private var tvAuthNextBtn: TextView? = null
@@ -236,10 +253,63 @@ class MainActivity : Activity() {
     private val appVersionName: String
         get() = try {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.10"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.11"
         } catch (_: Exception) {
-            "2.4.10"
+            "2.4.11"
         }
+
+    override fun attachBaseContext(newBase: Context) {
+        val lang = try {
+            newBase.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(APP_LANG_KEY, "uk")
+                ?.takeIf { it == "uk" || it == "ru" || it == "en" }
+                ?: "uk"
+        } catch (_: Exception) {
+            "uk"
+        }
+        val locale = Locale(lang)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
+
+    private fun currentAppLanguage(): String {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(APP_LANG_KEY, "uk")
+            ?.takeIf { it == "uk" || it == "ru" || it == "en" }
+            ?: "uk"
+    }
+
+    private fun currentLanguageLabel(): String {
+        return when (currentAppLanguage()) {
+            "ru" -> getString(R.string.lang_ru)
+            "en" -> getString(R.string.lang_en)
+            else -> getString(R.string.lang_uk)
+        }
+    }
+
+    private fun showLanguagePickerDialog() {
+        val codes = arrayOf("uk", "en", "ru")
+        val labels = arrayOf(
+            getString(R.string.lang_uk),
+            getString(R.string.lang_en),
+            getString(R.string.lang_ru)
+        )
+        val curIdx = codes.indexOf(currentAppLanguage()).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.lang_title)
+            .setSingleChoiceItems(labels, curIdx) { dialog, which ->
+                val chosen = codes[which]
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(APP_LANG_KEY, chosen)
+                    .apply()
+                dialog.dismiss()
+                recreate()
+            }
+            .setNegativeButton(R.string.btn_close, null)
+            .show()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -877,8 +947,15 @@ class MainActivity : Activity() {
         apkUrl: String,
         releaseUrl: String
     ) {
-        val directUrl = apkUrl.ifBlank { releaseUrl }.ifBlank { SHORT_DOWNLOAD_PAGE_URL }
+        val directUrl = apkUrl.ifBlank {
+            "https://github.com/portallcomua/TubeMute/releases/latest/download/TubeMute-latest.apk"
+        }
         val pageUrl = SHORT_DOWNLOAD_PAGE_URL
+        availableUpdateVersion = remoteVersion
+        availableUpdateApkUrl = directUrl
+        availableUpdateReleaseUrl = releaseUrl.ifBlank { pageUrl }
+        refreshTvStartScreenInfo()
+
         var message = getString(R.string.update_available_message, remoteVersion, appVersionName)
         if (isDebugBuild()) {
             message += getString(R.string.update_debug_signature_warning)
@@ -887,17 +964,318 @@ class MainActivity : Activity() {
             .setTitle(R.string.update_available_title)
             .setMessage(message)
             .setPositiveButton(R.string.btn_download_update) { _, _ ->
-                openUrlInBrowser(directUrl, fallbackPageUrl = pageUrl)
+                startInAppUpdateDownload(remoteVersion, directUrl, availableUpdateReleaseUrl)
             }
             .setNeutralButton(R.string.btn_download_page) { _, _ ->
-                val targetPage = pageUrl.ifBlank { releaseUrl }
-                if (findRealBrowserPackage(Uri.parse(targetPage)) != null) {
-                    openUrlInBrowser(targetPage, fallbackPageUrl = "")
-                } else {
-                    showNoBrowserUpdateDialog(targetPage)
-                }
+                showNoBrowserUpdateDialog(pageUrl)
             }
             .setNegativeButton(R.string.btn_later, null)
+            .show()
+    }
+
+    private fun resolveUpdateApkStorageFile(): File {
+        val baseDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            cacheDir
+        } else {
+            externalCacheDir ?: cacheDir
+        }
+        val updatesDir = File(baseDir, ApkFileProvider.UPDATE_DIR_NAME)
+        if (!updatesDir.exists()) {
+            updatesDir.mkdirs()
+        }
+        return File(updatesDir, ApkFileProvider.UPDATE_FILE_NAME)
+    }
+
+    private fun startInAppUpdateDownload(
+        remoteVersion: String,
+        downloadUrl: String,
+        releaseUrl: String
+    ) {
+        val cancelFlag = AtomicBoolean(false)
+        updateDownloadCancelFlag?.set(true)
+        updateDownloadCancelFlag = cancelFlag
+        updateProgressDialog?.dismiss()
+
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (12 * density).toInt(), pad, (8 * density).toInt())
+        }
+        val statusText = TextView(this).apply {
+            text = getString(R.string.downloading_update)
+            textSize = 14f
+            setTextColor(Color.WHITE)
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (12 * density).toInt()
+            }
+        }
+        container.addView(statusText)
+        container.addView(progressBar)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_available_title)
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton(R.string.update_cancel) { d, _ ->
+                cancelFlag.set(true)
+                d.dismiss()
+            }
+            .create()
+        updateProgressDialog = dialog
+        dialog.show()
+
+        thread {
+            val finalFile = resolveUpdateApkStorageFile()
+            val partFile = File(finalFile.parentFile, "${finalFile.name}.part")
+            try {
+                if (partFile.exists()) partFile.delete()
+                var currentUrl = downloadUrl
+                var redirects = 0
+                var conn: HttpURLConnection? = null
+                try {
+                    while (true) {
+                        if (cancelFlag.get()) throw InterruptedException("Cancelled")
+                        if (!OfflineVideoDownloader.isSafeExternalHttpsUrl(currentUrl)) {
+                            throw Exception("Invalid HTTPS URL")
+                        }
+                        val nextConn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                            setRequestProperty("User-Agent", "TubeMute-Android/$appVersionName")
+                            setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+                        }
+                        val code = nextConn.responseCode
+                        if (code in listOf(301, 302, 303, 307, 308)) {
+                            val loc = nextConn.getHeaderField("Location")?.trim().orEmpty()
+                            nextConn.disconnect()
+                            if (loc.isBlank() || redirects >= 6) {
+                                throw Exception("Too many redirects")
+                            }
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            redirects++
+                            continue
+                        }
+                        if (code !in 200..299) {
+                            nextConn.disconnect()
+                            throw Exception("HTTP $code")
+                        }
+                        conn = nextConn
+                        break
+                    }
+
+                    val activeConn = conn ?: throw Exception("No connection")
+                    val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        activeConn.contentLengthLong
+                    } else {
+                        activeConn.contentLength.toLong()
+                    }
+                    var downloaded = 0L
+                    var lastUiUpdateMs = 0L
+
+                    activeConn.inputStream.use { inp ->
+                        FileOutputStream(partFile).use { out ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                if (cancelFlag.get()) throw InterruptedException("Cancelled")
+                                val read = inp.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                downloaded += read
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastUiUpdateMs >= 150L || (totalBytes > 0 && downloaded >= totalBytes)) {
+                                    lastUiUpdateMs = nowMs
+                                    val doneMb = downloaded / (1024.0 * 1024.0)
+                                    runOnUiThread {
+                                        if (cancelFlag.get() || isFinishing) return@runOnUiThread
+                                        if (totalBytes > 0) {
+                                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                            val totalMb = totalBytes / (1024.0 * 1024.0)
+                                            progressBar.isIndeterminate = false
+                                            progressBar.progress = pct
+                                            statusText.text = getString(
+                                                R.string.downloading_update_mb,
+                                                remoteVersion,
+                                                pct,
+                                                doneMb,
+                                                totalMb
+                                            )
+                                        } else {
+                                            progressBar.isIndeterminate = true
+                                            statusText.text = getString(
+                                                R.string.downloading_update_only_mb,
+                                                remoteVersion,
+                                                doneMb
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            out.flush()
+                        }
+                    }
+                } finally {
+                    conn?.disconnect()
+                }
+
+                if (cancelFlag.get()) {
+                    partFile.delete()
+                    return@thread
+                }
+                if (!partFile.exists() || partFile.length() < 100_000L) {
+                    throw Exception("APK file incomplete")
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                    try {
+                        finalFile.setReadable(true, false)
+                    } catch (_: Exception) {
+                    }
+                }
+
+                runOnUiThread {
+                    if (updateProgressDialog === dialog) {
+                        try { dialog.dismiss() } catch (_: Exception) {}
+                        updateProgressDialog = null
+                    }
+                    if (!isFinishing && !cancelFlag.get()) {
+                        Toast.makeText(this, R.string.update_ready_install, Toast.LENGTH_SHORT).show()
+                        launchApkInstaller(finalFile)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                partFile.delete()
+            } catch (e: Exception) {
+                partFile.delete()
+                runOnUiThread {
+                    if (updateProgressDialog === dialog) {
+                        try { dialog.dismiss() } catch (_: Exception) {}
+                        updateProgressDialog = null
+                    }
+                    if (!isFinishing && !cancelFlag.get()) {
+                        val errMsg = e.message ?: getString(R.string.unknown_error)
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.update_available_title)
+                            .setMessage(getString(R.string.update_download_failed, errMsg))
+                            .setPositiveButton(R.string.btn_retry) { _, _ ->
+                                startInAppUpdateDownload(remoteVersion, downloadUrl, releaseUrl)
+                            }
+                            .setNeutralButton(R.string.btn_download_page) { _, _ ->
+                                showNoBrowserUpdateDialog(SHORT_DOWNLOAD_PAGE_URL)
+                            }
+                            .setNegativeButton(R.string.btn_close, null)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            Toast.makeText(this, R.string.update_installer_error, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val canInstall = try {
+                packageManager.canRequestPackageInstalls()
+            } catch (_: Exception) {
+                false
+            }
+            if (!canInstall) {
+                pendingUpdateApkFile = apkFile
+                awaitingInstallPermission = true
+                showInstallPermissionDialog()
+                return
+            }
+        }
+        pendingUpdateApkFile = null
+        awaitingInstallPermission = false
+        val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            ApkFileProvider.buildApkUri(packageName)
+        } else {
+            Uri.fromFile(apkFile)
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val legacyIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                        data = apkUri
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(legacyIntent)
+                    return
+                } catch (_: Exception) {
+                }
+            }
+            Toast.makeText(this, R.string.update_installer_error, Toast.LENGTH_LONG).show()
+            showNoBrowserUpdateDialog(SHORT_DOWNLOAD_PAGE_URL)
+        }
+    }
+
+    private fun showInstallPermissionDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.install_permission_title)
+            .setMessage(R.string.install_permission_message)
+            .setPositiveButton(R.string.btn_open_settings) { _, _ ->
+                val intents = mutableListOf<Intent>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    intents.add(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+                intents.add(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                intents.add(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                var opened = false
+                for (i in intents) {
+                    try {
+                        startActivity(i)
+                        opened = true
+                        break
+                    } catch (_: Exception) {
+                    }
+                }
+                if (!opened) {
+                    awaitingInstallPermission = false
+                    showNoBrowserUpdateDialog(SHORT_DOWNLOAD_PAGE_URL)
+                }
+            }
+            .setNegativeButton(R.string.btn_later) { _, _ ->
+                awaitingInstallPermission = false
+                pendingUpdateApkFile = null
+            }
             .show()
     }
 
@@ -1008,6 +1386,20 @@ class MainActivity : Activity() {
 
     private fun showSettingsDialog() {
         val entries = mutableListOf<Pair<String, () -> Unit>>()
+        if (!isSmartphoneDevice()) {
+            entries.add(getString(R.string.tv_home_menu) to { showTvStartScreen() })
+        }
+        if (availableUpdateVersion.isNotBlank() && compareVersions(availableUpdateVersion, appVersionName) > 0) {
+            entries.add(
+                getString(R.string.tv_start_update, availableUpdateVersion) to {
+                    showUpdateAvailableDialog(
+                        availableUpdateVersion,
+                        availableUpdateApkUrl,
+                        availableUpdateReleaseUrl
+                    )
+                }
+            )
+        }
         if (isSmartphoneDevice()) {
             entries.add(getString(R.string.settings_open_link) to { showOpenLinkDialog() })
             if (customBrowsingActive || (currentWebUrl.isNotBlank() && !isYouTubeHost(currentWebUrl))) {
@@ -1018,8 +1410,12 @@ class MainActivity : Activity() {
                 )
             }
         } else {
-            entries.add(getString(R.string.settings_youtube_signin) to { showTvYouTubeSignInChooserDialog() })
+            entries.add(getString(R.string.settings_youtube_signin) to {
+                hideTvStartScreen(loadIfNeeded = false)
+                showTvYouTubeSignInChooserDialog()
+            })
         }
+        entries.add(getString(R.string.settings_language, currentLanguageLabel()) to { showLanguagePickerDialog() })
         entries.add(getString(R.string.settings_test_access) to { checkAccess() })
         entries.add(getString(R.string.settings_check_updates) to { checkForUpdates(manual = true) })
         entries.add(getString(R.string.settings_choose_device_account) to { launchAccountPicker() })
@@ -1050,6 +1446,27 @@ class MainActivity : Activity() {
     private fun showProInfoDialog() {
         val statusText = currentAccessSummary.ifBlank { "-" }
         val priceText = currentProPriceText.ifBlank { getString(R.string.pro_price_fallback) }
+        if (!isSmartphoneDevice()) {
+            val tmUrl = SHORT_DOWNLOAD_PAGE_URL
+            copyUrlToClipboard(tmUrl, showToast = false)
+            val message = getString(
+                R.string.pro_info_message_tv,
+                displayEmail(),
+                statusText,
+                priceText,
+                tmUrl
+            )
+            AlertDialog.Builder(this)
+                .setTitle(R.string.pro_info_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.btn_refresh) { _, _ -> checkAccess(manual = true) }
+                .setNeutralButton(R.string.btn_copy_link) { _, _ ->
+                    copyUrlToClipboard(tmUrl, showToast = true)
+                }
+                .setNegativeButton(R.string.btn_close, null)
+                .show()
+            return
+        }
         val message = getString(R.string.pro_info_message, displayEmail(), statusText, priceText)
         AlertDialog.Builder(this)
             .setTitle(R.string.pro_info_title)
@@ -1122,11 +1539,17 @@ class MainActivity : Activity() {
     }
 
     private fun showTrialReminder(days: Int) {
+        val isTv = !isSmartphoneDevice()
+        val msg = if (isTv) {
+            getString(R.string.trial_reminder_message_tv, days, SHORT_DOWNLOAD_PAGE_URL, displayEmail())
+        } else {
+            getString(R.string.trial_reminder_message, days)
+        }
         AlertDialog.Builder(this)
             .setTitle(R.string.trial_reminder_title)
-            .setMessage(getString(R.string.trial_reminder_message, days))
+            .setMessage(msg)
             .setCancelable(false)
-            .setPositiveButton(R.string.btn_pay) { _, _ -> showProInfoDialog() }
+            .setPositiveButton(if (isTv) R.string.settings_pro_info else R.string.btn_pay) { _, _ -> showProInfoDialog() }
             .setNeutralButton(R.string.btn_continue_watching) { _, _ ->
                 if (webView == null) initYouTubePlayer()
                 triggerAutoUpdateCheckOnce()
@@ -1147,6 +1570,19 @@ class MainActivity : Activity() {
     }
 
     private fun showPaywallDialog() {
+        val isTv = !isSmartphoneDevice()
+        if (isTv) {
+            copyUrlToClipboard(SHORT_DOWNLOAD_PAGE_URL, showToast = false)
+            AlertDialog.Builder(this)
+                .setTitle(R.string.paywall_title)
+                .setMessage(getString(R.string.paywall_message_tv, displayEmail(), SHORT_DOWNLOAD_PAGE_URL))
+                .setCancelable(false)
+                .setPositiveButton(R.string.btn_refresh) { _, _ -> checkAccess(manual = true) }
+                .setNeutralButton(R.string.settings_title) { _, _ -> showSettingsDialog() }
+                .setNegativeButton(R.string.btn_exit) { _, _ -> finish() }
+                .show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(R.string.paywall_title)
             .setMessage(getString(R.string.paywall_message, displayEmail()))
@@ -1168,12 +1604,9 @@ class MainActivity : Activity() {
     }
 
     private fun openPayment() {
-        if (currentPaymentUrl.isBlank()) {
-            Toast.makeText(this, R.string.payment_not_configured, Toast.LENGTH_LONG).show()
-            return
-        }
+        val target = currentPaymentUrl.ifBlank { SHORT_DOWNLOAD_PAGE_URL }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentPaymentUrl)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
         } catch (_: Exception) {
             Toast.makeText(this, R.string.payment_link_error, Toast.LENGTH_LONG).show()
         }
@@ -1301,39 +1734,213 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun createSettingsOverlayButton(): TextView {
+    private fun createTvStartScreen(): FrameLayout {
         val density = resources.displayMetrics.density
-        val padH = (12 * density).toInt()
-        val padV = (6 * density).toInt()
-        val marginPx = (12 * density).toInt()
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 18 * density
-            setColor(Color.argb(170, 15, 23, 42))
-            setStroke((1 * density).toInt(), Color.argb(105, 255, 255, 255))
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(11, 18, 32))
+            isClickable = true
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
-        return TextView(this).apply {
-            text = getString(R.string.tv_settings_badge)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding((32 * density).toInt(), (28 * density).toInt(), (32 * density).toInt(), (24 * density).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 20f * density
+                setColor(Color.rgb(17, 28, 51))
+                setStroke((1 * density).toInt(), Color.rgb(36, 53, 84))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                (680 * density).toInt(),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+
+        val brandView = TextView(this).apply {
+            text = "TubeMute"
             setTextColor(Color.WHITE)
-            textSize = 11f
+            textSize = 36f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = bg
-            alpha = 0.85f
-            setPadding(padH, padV, padH, padV)
             isFocusable = false
-            isFocusableInTouchMode = false
-            contentDescription = getString(R.string.settings_title)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
+        }
+        val subtitleView = TextView(this).apply {
+            setTextColor(Color.rgb(148, 163, 184))
+            textSize = 14f
+            gravity = Gravity.CENTER
+            isFocusable = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = marginPx
-                rightMargin = marginPx
+                topMargin = (6 * density).toInt()
+                bottomMargin = (24 * density).toInt()
             }
+        }
+        tvStartSubtitleView = subtitleView
+
+        fun makeActionBtn(label: String, baseColor: Int, focusedColor: Int): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 17f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                isFocusable = true
+                isFocusableInTouchMode = false
+                isClickable = true
+                background = createTvAuthButtonBg(baseColor, focusedColor)
+                setPadding((22 * density).toInt(), (14 * density).toInt(), (22 * density).toInt(), (14 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = (8 * density).toInt()
+                    marginEnd = (8 * density).toInt()
+                }
+            }
+        }
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val watchBtn = makeActionBtn(
+            getString(R.string.tv_start_watch),
+            Color.rgb(225, 29, 72),
+            Color.rgb(244, 63, 94)
+        ).apply {
+            setOnClickListener { hideTvStartScreen(loadIfNeeded = true) }
+        }
+        val settingsBtn = makeActionBtn(
+            getString(R.string.tv_start_settings),
+            Color.rgb(30, 41, 59),
+            Color.rgb(51, 65, 85)
+        ).apply {
             setOnClickListener { showSettingsDialog() }
         }
+        val proBtn = makeActionBtn(
+            getString(R.string.tv_start_pro),
+            Color.rgb(30, 58, 138),
+            Color.rgb(37, 99, 235)
+        ).apply {
+            setOnClickListener { showProInfoDialog() }
+        }
+        tvStartWatchBtn = watchBtn
+        row.addView(watchBtn)
+        row.addView(settingsBtn)
+        row.addView(proBtn)
+
+        val updateBtn = makeActionBtn(
+            "",
+            Color.rgb(21, 128, 61),
+            Color.rgb(22, 163, 74)
+        ).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (14 * density).toInt()
+            }
+            setOnClickListener {
+                if (availableUpdateVersion.isNotBlank()) {
+                    showUpdateAvailableDialog(
+                        availableUpdateVersion,
+                        availableUpdateApkUrl,
+                        availableUpdateReleaseUrl
+                    )
+                }
+            }
+        }
+        tvStartUpdateBtn = updateBtn
+
+        val promoHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (16 * density).toInt()
+            }
+        }
+        tvStartPromoContainer = promoHolder
+
+        val hintView = TextView(this).apply {
+            text = getString(R.string.tv_start_hint)
+            setTextColor(Color.rgb(148, 163, 184))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            isFocusable = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (20 * density).toInt()
+            }
+        }
+
+        card.addView(brandView)
+        card.addView(subtitleView)
+        card.addView(row)
+        card.addView(updateBtn)
+        card.addView(promoHolder)
+        card.addView(hintView)
+        root.addView(card)
+        tvStartScreen = root
+        refreshTvStartScreenInfo()
+        return root
+    }
+
+    private fun refreshTvStartScreenInfo() {
+        val srvPart = if (serverPluginVersion.isNotBlank()) " · srv $serverPluginVersion" else ""
+        tvStartSubtitleView?.text = getString(
+            R.string.tv_start_subtitle,
+            appVersionName,
+            displayEmail(),
+            currentAccessSummary.ifBlank { "-" } + srvPart
+        )
+        val hasUpd = availableUpdateVersion.isNotBlank() &&
+            compareVersions(availableUpdateVersion, appVersionName) > 0
+        tvStartUpdateBtn?.apply {
+            if (hasUpd) {
+                text = getString(R.string.tv_start_update, availableUpdateVersion)
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
+        }
+    }
+
+    private fun showTvStartScreen() {
+        if (isSmartphoneDevice()) return
+        val start = tvStartScreen ?: return
+        pauseWebVideoPlayback()
+        refreshTvStartScreenInfo()
+        start.visibility = View.VISIBLE
+        tvAuthHelperBar?.visibility = View.GONE
+        updatePromoBannerUi()
+        tvStartWatchBtn?.requestFocus()
+    }
+
+    private fun hideTvStartScreen(loadIfNeeded: Boolean) {
+        if (isSmartphoneDevice()) return
+        tvStartScreen?.visibility = View.GONE
+        updatePromoBannerUi()
+        val player = webView ?: return
+        if (loadIfNeeded && !tvPlayerLoaded) {
+            tvPlayerLoaded = true
+            val startUrl = currentWebUrl.ifBlank { youtubeStartUrl() }
+            currentWebUrl = startUrl
+            player.loadUrl(startUrl)
+        }
+        player.requestFocus()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1601,10 +2208,9 @@ class MainActivity : Activity() {
             bar.visibility = View.GONE
             return
         }
-        val show = isGoogleAuthUrl(url)
+        val show = isGoogleAuthUrl(url) && tvStartScreen?.visibility != View.VISIBLE
         val wasVisible = bar.visibility == View.VISIBLE
         bar.visibility = if (show) View.VISIBLE else View.GONE
-        tvSettingsBadge?.visibility = if (show) View.GONE else View.VISIBLE
         if (show) {
             promoBannerView?.visibility = View.GONE
             if (!wasVisible) {
@@ -1613,10 +2219,8 @@ class MainActivity : Activity() {
         } else {
             tvAuthScanRunnable?.let { mainHandler.removeCallbacks(it) }
             tvAuthScanRunnable = null
-            if (promoBannerView != null && currentPromoActive && !promoDismissedThisSession) {
-                promoBannerView?.visibility = View.VISIBLE
-            }
-            if (wasVisible) {
+            updatePromoBannerUi()
+            if (wasVisible && tvStartScreen?.visibility != View.VISIBLE) {
                 webView?.requestFocus()
             }
         }
@@ -1897,7 +2501,11 @@ class MainActivity : Activity() {
             tvAuthInputBtn = null
             tvAuthNextBtn = null
             tvAuthQrBtn = null
-            tvSettingsBadge = null
+            tvStartScreen = null
+            tvStartSubtitleView = null
+            tvStartUpdateBtn = null
+            tvStartWatchBtn = null
+            tvStartPromoContainer = null
             container.addView(
                 player,
                 FrameLayout.LayoutParams(
@@ -1905,8 +2513,11 @@ class MainActivity : Activity() {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             )
-            container.addView(createSmartphoneControlsBar(container))
+            val controls = createSmartphoneControlsBar(container)
+            smartphoneControlsBar = controls
+            container.addView(controls)
         } else {
+            smartphoneControlsBar = null
             val column = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = FrameLayout.LayoutParams(
@@ -1926,16 +2537,19 @@ class MainActivity : Activity() {
                 )
             )
             container.addView(column)
-            val badge = createSettingsOverlayButton()
-            tvSettingsBadge = badge
-            container.addView(badge)
+            val startOverlay = createTvStartScreen()
+            container.addView(startOverlay)
         }
         setContentView(container)
         updatePromoBannerUi()
 
         player.isFocusable = true
         player.isFocusableInTouchMode = true
-        player.requestFocus()
+        if (isSmartphoneDevice()) {
+            player.requestFocus()
+        } else {
+            tvStartWatchBtn?.requestFocus()
+        }
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -1979,6 +2593,7 @@ class MainActivity : Activity() {
                 previousSystemUiVisibility = window.decorView.systemUiVisibility
                 customView = view
                 customViewCallback = callback
+                smartphoneControlsBar?.visibility = View.GONE
                 rootContainer?.visibility = View.GONE
                 setContentView(view)
                 window.decorView.systemUiVisibility = immersiveSystemUiFlags()
@@ -2148,7 +2763,13 @@ class MainActivity : Activity() {
         }
         currentWebUrl = initialUrl
         updateTvAuthHelperVisibility(initialUrl)
-        player.loadUrl(initialUrl)
+        if (isSmartphoneDevice()) {
+            tvPlayerLoaded = true
+            player.loadUrl(initialUrl)
+        } else {
+            tvPlayerLoaded = false
+            tvStartWatchBtn?.requestFocus()
+        }
     }
 
     private fun isSmartphoneDevice(): Boolean {
@@ -2730,14 +3351,23 @@ class MainActivity : Activity() {
     }
 
     private fun updatePromoBannerUi() {
-        val container = rootContainer ?: return
-        promoBannerView?.let { container.removeView(it) }
+        val isPhone = isSmartphoneDevice()
+        promoBannerView?.let { existing ->
+            (existing.parent as? FrameLayout)?.removeView(existing)
+        }
         promoBannerView = null
+        refreshTvStartScreenInfo()
         if (!currentPromoActive || currentPromoText.isBlank() || promoDismissedThisSession) {
             return
         }
+        val targetParent: FrameLayout? = if (isPhone) {
+            rootContainer
+        } else {
+            // On TV, keep playback completely free of overlays: only show promo on Start Screen.
+            if (tvStartScreen?.visibility == View.VISIBLE) tvStartPromoContainer else null
+        }
+        val container = targetParent ?: return
         val density = resources.displayMetrics.density
-        val isPhone = isSmartphoneDevice()
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 14f * density
@@ -2763,20 +3393,16 @@ class MainActivity : Activity() {
                 }
             } else {
                 FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.START
-                ).apply {
-                    topMargin = (12 * density).toInt()
-                    leftMargin = (12 * density).toInt()
-                    rightMargin = (240 * density).toInt()
-                }
+                    Gravity.CENTER
+                )
             }
         }
         val textView = TextView(this).apply {
             text = currentPromoText
             setTextColor(Color.WHITE)
-            textSize = if (isPhone) 12f else 11f
+            textSize = if (isPhone) 12f else 12f
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             isFocusable = false
@@ -2800,7 +3426,7 @@ class MainActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
                 background = ctaBg
                 setPadding((10 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
-                isFocusable = false
+                isFocusable = !isPhone
                 isFocusableInTouchMode = false
                 setOnClickListener { openUrlInBrowser(currentPromoUrl) }
             }
@@ -2822,9 +3448,6 @@ class MainActivity : Activity() {
             }
         }
         bar.addView(closeView)
-        if (!isPhone && tvAuthHelperBar?.visibility == View.VISIBLE) {
-            bar.visibility = View.GONE
-        }
         container.addView(bar)
         promoBannerView = bar
     }
@@ -2834,10 +3457,54 @@ class MainActivity : Activity() {
         val isTv = !isSmartphoneDevice()
         val js = """
             (function() {
+              var FEED_AD_KEYS = {
+                adSlotRenderer: 1,
+                displayAdRenderer: 1,
+                promotedSparklesWebRenderer: 1,
+                promotedSparklesTextSearchRenderer: 1,
+                promotedVideoRenderer: 1,
+                tvPromotedVideoRenderer: 1,
+                inFeedAdLayoutRenderer: 1,
+                statementBannerRenderer: 1,
+                compactPromotedItemRenderer: 1,
+                adPlacementRenderer: 1,
+                searchPyvRenderer: 1,
+                bannerPromoRenderer: 1,
+                brandVideoShelfRenderer: 1
+              };
+              function isAdItem(item) {
+                if (!item || typeof item !== 'object') return false;
+                for (var k in FEED_AD_KEYS) {
+                  if (k in item) return true;
+                }
+                if (item.richItemRenderer && item.richItemRenderer.content && typeof item.richItemRenderer.content === 'object') {
+                  var rc = item.richItemRenderer.content;
+                  for (var k2 in FEED_AD_KEYS) {
+                    if (k2 in rc) return true;
+                  }
+                }
+                if (item.tileRenderer && (item.tileRenderer.contentType === 'TILE_CONTENT_TYPE_AD' || item.tileRenderer.adInfo)) {
+                  return true;
+                }
+                return false;
+              }
               function stripAdKeys(obj, depth) {
                 if (!obj || typeof obj !== 'object') return;
                 var d = depth || 0;
-                if (d > 4) return;
+                if (d > 8) return;
+                if (Array.isArray(obj)) {
+                  if (obj.length > 0 && obj.length <= 200) {
+                    for (var idx = obj.length - 1; idx >= 0; idx--) {
+                      var el = obj[idx];
+                      if (isAdItem(el)) {
+                        try { obj.splice(idx, 1); } catch (e) {}
+                      } else if (el && typeof el === 'object') {
+                        stripAdKeys(el, d + 1);
+                      }
+                    }
+                  }
+                  return;
+                }
                 try {
                   delete obj.adPlacements;
                   delete obj.playerAds;
@@ -2845,19 +3512,30 @@ class MainActivity : Activity() {
                   delete obj.adBreakHeartbeatParams;
                   delete obj.adBreakParams;
                   delete obj.playerAdParams;
-                  if (obj.playerResponse && typeof obj.playerResponse === 'object') {
-                    stripAdKeys(obj.playerResponse, d + 1);
-                  }
-                  if (obj.watchNextResponse && typeof obj.watchNextResponse === 'object') {
-                    stripAdKeys(obj.watchNextResponse, d + 1);
-                  }
-                  if (obj.response && typeof obj.response === 'object') {
-                    stripAdKeys(obj.response, d + 1);
-                  }
-                  if (obj.data && typeof obj.data === 'object') {
-                    stripAdKeys(obj.data, d + 1);
+                  delete obj.mastheadAd;
+                  var recurseKeys = [
+                    'playerResponse', 'watchNextResponse', 'response', 'data',
+                    'contents', 'items', 'onResponseReceivedActions',
+                    'sectionListRenderer', 'shelfRenderer', 'horizontalListRenderer',
+                    'tvBrowseRenderer', 'tvSurfaceContentRenderer', 'tvSecondaryNavRenderer',
+                    'gridRenderer', 'richGridRenderer', 'tabRenderer', 'twoColumnBrowseResultsRenderer',
+                    'singleColumnBrowseResultsRenderer', 'content', 'primaryContents', 'secondaryContents',
+                    'appendContinuationItemsAction', 'continuationItems', 'shelf', 'header'
+                  ];
+                  for (var rk = 0; rk < recurseKeys.length; rk++) {
+                    var key = recurseKeys[rk];
+                    if (obj[key] && typeof obj[key] === 'object') {
+                      stripAdKeys(obj[key], d + 1);
+                    }
                   }
                 } catch (e) {}
+              }
+              function isYtAdApiUrl(u) {
+                if (!u) return false;
+                return u.indexOf('/youtubei/v1/player') !== -1 ||
+                       u.indexOf('/youtubei/v1/next') !== -1 ||
+                       u.indexOf('/youtubei/v1/browse') !== -1 ||
+                       u.indexOf('/youtubei/v1/search') !== -1;
               }
               if (!window.__tmInitPropBound) {
                 window.__tmInitPropBound = true;
@@ -2874,8 +3552,22 @@ class MainActivity : Activity() {
                     }
                   });
                 } catch (e) {}
+                try {
+                  var cachedInitData = window.ytInitialData;
+                  stripAdKeys(cachedInitData, 0);
+                  Object.defineProperty(window, 'ytInitialData', {
+                    configurable: true,
+                    enumerable: true,
+                    get: function() { return cachedInitData; },
+                    set: function(val) {
+                      stripAdKeys(val, 0);
+                      cachedInitData = val;
+                    }
+                  });
+                } catch (e) {}
               }
               stripAdKeys(window.ytInitialPlayerResponse, 0);
+              stripAdKeys(window.ytInitialData, 0);
               if (!window.__tmYtNetHook) {
                 window.__tmYtNetHook = true;
                 if (typeof JSON !== 'undefined' && typeof JSON.parse === 'function') {
@@ -2887,7 +3579,8 @@ class MainActivity : Activity() {
                           ('adPlacements' in res || 'playerAds' in res || 'adSlots' in res ||
                            'adBreakHeartbeatParams' in res || 'adBreakParams' in res ||
                            'playerAdParams' in res || 'playerResponse' in res ||
-                           'watchNextResponse' in res || 'streamingData' in res)) {
+                           'watchNextResponse' in res || 'streamingData' in res ||
+                           'contents' in res && ('responseContext' in res))) {
                         stripAdKeys(res, 0);
                       } else if (Array.isArray(res) && res.length <= 16) {
                         for (var i = 0; i < res.length; i++) {
@@ -2909,7 +3602,7 @@ class MainActivity : Activity() {
                     Response.prototype.json = function() {
                       var u = (this && this.url) ? String(this.url) : '';
                       return origRespJson.apply(this, arguments).then(function(data) {
-                        if (u.indexOf('/youtubei/v1/player') !== -1 || u.indexOf('/youtubei/v1/next') !== -1) {
+                        if (isYtAdApiUrl(u)) {
                           stripAdKeys(data, 0);
                         }
                         return data;
@@ -2920,8 +3613,11 @@ class MainActivity : Activity() {
                     Response.prototype.text = function() {
                       var u = (this && this.url) ? String(this.url) : '';
                       return origRespText.apply(this, arguments).then(function(txt) {
-                        if ((u.indexOf('/youtubei/v1/player') !== -1 || u.indexOf('/youtubei/v1/next') !== -1) &&
-                            txt && (txt.indexOf('adPlacements') !== -1 || txt.indexOf('playerAds') !== -1 || txt.indexOf('adSlots') !== -1 || txt.indexOf('playerAdParams') !== -1)) {
+                        if (isYtAdApiUrl(u) &&
+                            txt && (txt.indexOf('adPlacements') !== -1 || txt.indexOf('playerAds') !== -1 ||
+                                    txt.indexOf('adSlots') !== -1 || txt.indexOf('playerAdParams') !== -1 ||
+                                    txt.indexOf('adSlotRenderer') !== -1 || txt.indexOf('promotedVideoRenderer') !== -1 ||
+                                    txt.indexOf('tvPromotedVideoRenderer') !== -1 || txt.indexOf('displayAdRenderer') !== -1)) {
                           try {
                             var data = JSON.parse(txt);
                             stripAdKeys(data, 0);
@@ -2957,12 +3653,14 @@ class MainActivity : Activity() {
                       xhr.__tmBound = true;
                       xhr.addEventListener('readystatechange', function() {
                         var u = xhr.__tmUrl || '';
-                        if (xhr.readyState === 4 && xhr.status >= 200 && xhr.status < 300 &&
-                            (u.indexOf('/youtubei/v1/player') !== -1 || u.indexOf('/youtubei/v1/next') !== -1)) {
+                        if (xhr.readyState === 4 && xhr.status >= 200 && xhr.status < 300 && isYtAdApiUrl(u)) {
                           try {
                             if (xhr.responseType === '' || xhr.responseType === 'text') {
                               var txt = xhr.responseText;
-                              if (txt && (txt.indexOf('adPlacements') !== -1 || txt.indexOf('playerAds') !== -1 || txt.indexOf('adSlots') !== -1 || txt.indexOf('playerAdParams') !== -1)) {
+                              if (txt && (txt.indexOf('adPlacements') !== -1 || txt.indexOf('playerAds') !== -1 ||
+                                          txt.indexOf('adSlots') !== -1 || txt.indexOf('playerAdParams') !== -1 ||
+                                          txt.indexOf('adSlotRenderer') !== -1 || txt.indexOf('promotedVideoRenderer') !== -1 ||
+                                          txt.indexOf('tvPromotedVideoRenderer') !== -1 || txt.indexOf('displayAdRenderer') !== -1)) {
                                 var parsed = JSON.parse(txt);
                                 stripAdKeys(parsed, 0);
                                 var cleaned = JSON.stringify(parsed);
@@ -2982,36 +3680,85 @@ class MainActivity : Activity() {
                   };
                 }
               }
+              var isTv = ${if (isTv) "true" else "false"};
               if (!document.getElementById('tm-yt-ad-css')) {
                 var st = document.createElement('style');
                 st.id = 'tm-yt-ad-css';
-                st.textContent = [
-                  'ytd-ad-slot-renderer',
-                  'ytd-display-ad-renderer',
-                  'ytd-promoted-sparkles-web-renderer',
-                  'ytd-promoted-video-renderer',
-                  'ytd-companion-slot-renderer',
-                  'ytm-promoted-sparkles-web-renderer',
-                  'ytm-companion-ad-renderer',
-                  'ytm-ad-slot-renderer',
-                  'ytm-statement-banner-renderer',
-                  'ytlr-ad-slot-renderer',
-                  'ytlr-ad-overlay-renderer',
-                  'ytlr-ad-info-renderer',
-                  'ytlr-ad-badge-renderer',
-                  '#player-ads',
-                  '.ytp-ad-overlay-container',
-                  '.ytp-ad-player-overlay',
-                  '.ytp-ad-text-overlay',
-                  '.ytp-ad-banner-host',
-                  '.ytp-ad-preview-container',
-                  '.ytp-ad-message-container'
-                ].join(',') + '{display:none!important;height:0!important;opacity:0!important;pointer-events:none!important;}' +
-                '.html5-video-player.ad-showing video,.html5-video-player.ad-interrupting video,video.tm-ad-hiding{opacity:0!important;}';
+                if (isTv) {
+                  // On YouTube TV, avoid collapsing ytlr-ad-slot-renderer with display:none because
+                  // that traps spatial D-Pad focus on a zero-size element in row 1.
+                  st.textContent = [
+                    'ytlr-ad-overlay-renderer',
+                    'ytlr-ad-info-renderer',
+                    'ytlr-ad-badge-renderer',
+                    '.ytp-ad-overlay-container',
+                    '.ytp-ad-player-overlay',
+                    '.ytp-ad-text-overlay',
+                    '.ytp-ad-banner-host',
+                    '.ytp-ad-preview-container',
+                    '.ytp-ad-message-container'
+                  ].join(',') + '{visibility:hidden!important;opacity:0!important;pointer-events:none!important;}' +
+                  '.html5-video-player.ad-showing video,.html5-video-player.ad-interrupting video,video.tm-ad-hiding{opacity:0!important;}';
+                } else {
+                  st.textContent = [
+                    'ytd-ad-slot-renderer',
+                    'ytd-display-ad-renderer',
+                    'ytd-promoted-sparkles-web-renderer',
+                    'ytd-promoted-video-renderer',
+                    'ytd-companion-slot-renderer',
+                    'ytm-promoted-sparkles-web-renderer',
+                    'ytm-companion-ad-renderer',
+                    'ytm-ad-slot-renderer',
+                    'ytm-statement-banner-renderer',
+                    '#player-ads',
+                    '.ytp-ad-overlay-container',
+                    '.ytp-ad-player-overlay',
+                    '.ytp-ad-text-overlay',
+                    '.ytp-ad-banner-host',
+                    '.ytp-ad-preview-container',
+                    '.ytp-ad-message-container'
+                  ].join(',') + '{display:none!important;height:0!important;opacity:0!important;pointer-events:none!important;}' +
+                  '.html5-video-player.ad-showing video,.html5-video-player.ad-interrupting video,video.tm-ad-hiding{opacity:0!important;}';
+                }
                 (document.head || document.documentElement).appendChild(st);
               }
-              var isTv = ${if (isTv) "true" else "false"};
               var unhideTimer = null;
+              var lastTvSkipMs = 0;
+              function evictTvAdFocus() {
+                if (!isTv) return;
+                var adSlots = document.querySelectorAll('ytlr-ad-slot-renderer, [class*="ad-slot"]');
+                for (var i = 0; i < adSlots.length; i++) {
+                  var slot = adSlots[i];
+                  try {
+                    slot.setAttribute('aria-hidden', 'true');
+                    slot.setAttribute('tabindex', '-1');
+                    slot.style.opacity = '0.25';
+                  } catch (e) {}
+                }
+                var active = document.activeElement;
+                if (active && active.closest && (active.closest('ytlr-ad-slot-renderer') || active.closest('ytlr-ad-overlay-renderer') || active.closest('ytlr-ad-info-renderer'))) {
+                  var now = Date.now();
+                  if (now - lastTvSkipMs > 280) {
+                    lastTvSkipMs = now;
+                    try {
+                      var tiles = document.querySelectorAll('ytlr-tile-renderer, ytlr-video-card-renderer');
+                      for (var t = 0; t < tiles.length; t++) {
+                        var tile = tiles[t];
+                        if (!tile.closest('ytlr-ad-slot-renderer')) {
+                          var r = tile.getBoundingClientRect();
+                          if (r.width > 40 && r.height > 40 && r.top >= 0) {
+                            tile.focus();
+                            break;
+                          }
+                        }
+                      }
+                    } catch (e) {}
+                    try {
+                      active.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: true }));
+                    } catch (e) {}
+                  }
+                }
+              }
               function clickSkipButtons() {
                 var skipBtns = document.querySelectorAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-survey-answer-button,button[class*="skip-ad"],ytlr-skip-button-renderer button,ytlr-skip-button-renderer');
                 for (var i = 0; i < skipBtns.length; i++) {
@@ -3020,6 +3767,7 @@ class MainActivity : Activity() {
               }
               function runAdGuardTick() {
                 stripAdKeys(window.ytInitialPlayerResponse, 0);
+                if (isTv) { evictTvAdFocus(); }
                 var adShowing = document.getElementsByClassName('ad-showing');
                 var adInterrupt = document.getElementsByClassName('ad-interrupting');
                 var hasAd = (adShowing.length > 0 || adInterrupt.length > 0);
@@ -3068,7 +3816,7 @@ class MainActivity : Activity() {
               }
               if (!window.__tmYtAdGuard) {
                 window.__tmYtAdGuard = true;
-                setInterval(runAdGuardTick, 150);
+                setInterval(runAdGuardTick, 180);
               }
               runAdGuardTick();
             })();
@@ -3485,6 +4233,7 @@ class MainActivity : Activity() {
         customView = null
         setContentView(rootContainer)
         rootContainer?.visibility = View.VISIBLE
+        smartphoneControlsBar?.visibility = View.VISIBLE
         window.decorView.systemUiVisibility = previousSystemUiVisibility
         val callback = customViewCallback
         customViewCallback = null
@@ -3496,8 +4245,8 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.app_name)
             .setMessage(R.string.tv_back_menu_message)
-            .setPositiveButton(R.string.settings_title) { _, _ -> showSettingsDialog() }
-            .setNeutralButton(R.string.btn_continue_watching, null)
+            .setPositiveButton(R.string.tv_home_menu) { _, _ -> showTvStartScreen() }
+            .setNeutralButton(R.string.settings_title) { _, _ -> showSettingsDialog() }
             .setNegativeButton(R.string.btn_exit) { _, _ -> finish() }
             .show()
     }
@@ -3560,11 +4309,15 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (offlineOverlay != null) { closeOfflineVideoPlayer(resumeWeb = true); return }
         if (customView != null) { hideCustomView(); return }
+        if (!isSmartphoneDevice() && tvStartScreen?.visibility == View.VISIBLE) {
+            super.onBackPressed()
+            return
+        }
         val player = webView
         if (player != null && player.canGoBack()) {
             player.goBack()
         } else if (!isSmartphoneDevice()) {
-            showTvBackMenuDialog()
+            showTvStartScreen()
         } else {
             super.onBackPressed()
         }
@@ -3619,8 +4372,25 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (offlineOverlay == null) {
+        if (offlineOverlay == null && tvStartScreen?.visibility != View.VISIBLE) {
             webView?.onResume()
+        }
+        if (awaitingInstallPermission) {
+            val pending = pendingUpdateApkFile
+            if (pending != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val allowed = try {
+                    packageManager.canRequestPackageInstalls()
+                } catch (_: Exception) {
+                    false
+                }
+                if (allowed) {
+                    awaitingInstallPermission = false
+                    pendingUpdateApkFile = null
+                    mainHandler.postDelayed({
+                        if (!isFinishing) launchApkInstaller(pending)
+                    }, 250L)
+                }
+            }
         }
     }
 
@@ -3677,11 +4447,20 @@ class MainActivity : Activity() {
         customView = null
         webView?.apply { stopLoading(); loadUrl("about:blank"); removeAllViews(); destroy() }
         webView = null
+        updateDownloadCancelFlag?.set(true)
+        updateDownloadCancelFlag = null
+        try { updateProgressDialog?.dismiss() } catch (_: Exception) {}
+        updateProgressDialog = null
         tvAuthInputBtn = null
         tvAuthNextBtn = null
         tvAuthQrBtn = null
         tvAuthHelperBar = null
-        tvSettingsBadge = null
+        tvStartWatchBtn = null
+        tvStartUpdateBtn = null
+        tvStartSubtitleView = null
+        tvStartPromoContainer = null
+        tvStartScreen = null
+        smartphoneControlsBar = null
         promoBannerView = null
         rootContainer = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

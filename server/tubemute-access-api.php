@@ -2,13 +2,13 @@
 /**
  * Plugin Name: TubeMute
  * Description: Central user, trial, device and PRO access management for TubeMute Android.
- * Version: 2.4.10
+ * Version: 2.4.11
  * Author: UA Server
  */
 if (!defined('ABSPATH')) { exit; }
 
 final class TubeMute {
-    const VERSION = '2.4.10';
+    const VERSION = '2.4.11';
     const DB_VERSION = '2';
     const GITHUB_REPO = 'portallcomua/TubeMute';
     const UPDATE_CACHE = 'tubemute_gh_release_cache';
@@ -30,6 +30,8 @@ final class TubeMute {
         add_action(self::CRON, [__CLASS__, 'send_due_reminders']);
         add_action('init', [__CLASS__, 'schedule']);
         add_action('init', [__CLASS__, 'handle_short_download_routes'], 1);
+        add_shortcode('tubemute_pro', [__CLASS__, 'shortcode_pro_block']);
+        add_shortcode('tubemute_download', [__CLASS__, 'shortcode_download_block']);
     }
 
     public static function maybe_upgrade() {
@@ -58,6 +60,10 @@ final class TubeMute {
             'promo_title' => '',
             'promo_url' => '',
             'promo_cta' => 'Детальніше',
+            'tm_pro_enabled' => 1,
+            'tm_pro_title' => 'Оформити TubeMute PRO',
+            'tm_pro_html' => '<p>Вкажіть при оплаті той самий email, який використовується в додатку на телевізорі або смартфоні. Після оплати доступ активується автоматично.</p>',
+            'tm_pro_button_text' => 'Перейти до оплати PRO',
         ];
     }
     private static function settings() { return wp_parse_args(get_option(self::OPT, []), self::defaults()); }
@@ -153,47 +159,99 @@ final class TubeMute {
         nocache_headers();
         header('Content-Type: text/html; charset=utf-8');
         header('X-Robots-Tag: noindex, nofollow');
+        $settings = self::settings();
         $short_dl = home_url('/tm-apk');
         $short_page = home_url('/tm');
+        $prefill_email = isset($_GET['email']) ? self::clean_email(wp_unslash($_GET['email'])) : '';
+        $pro_html = self::render_tm_pro_card($settings, $prefill_email);
         echo '<!doctype html><html lang="uk"><head><meta charset="utf-8">'
             . '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            . '<title>TubeMute v' . esc_html($version) . ' — Завантаження APK</title>'
+            . '<title>TubeMute v' . esc_html($version) . ' — PRO та Завантаження APK</title>'
             . '<style>'
             . '*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;line-height:1.5;padding:20px}'
-            . '.wrap{max-width:720px;margin:0 auto}'
+            . '.wrap{max-width:740px;margin:0 auto}'
             . '.card{background:#111c33;border:1px solid #243554;border-radius:16px;padding:24px;margin-bottom:18px}'
-            . 'h1{margin:0 0 8px;font-size:28px}h2{margin:0 0 10px;font-size:19px;color:#e2e8f0}'
-            . '.sub{color:#94a3b8;margin:0 0 20px;font-size:15px}'
-            . '.btn{display:inline-block;padding:16px 26px;border-radius:12px;font-weight:700;font-size:18px;text-decoration:none;margin:6px 10px 6px 0;border:2px solid transparent}'
+            . '.card-pro{background:linear-gradient(145deg,#172554,#1e1b4b);border:1px solid #3b82f6}'
+            . 'h1{margin:0 0 8px;font-size:28px}h2{margin:0 0 10px;font-size:20px;color:#f1f5f9}'
+            . '.sub{color:#cbd5e1;margin:0 0 16px;font-size:15px}'
+            . '.price{display:inline-block;background:#0f172a;border:1px solid #38bdf8;color:#7dd3fc;padding:6px 14px;border-radius:999px;font-weight:700;font-size:14px;margin-bottom:14px}'
+            . '.btn{display:inline-block;padding:15px 24px;border-radius:12px;font-weight:700;font-size:17px;text-decoration:none;margin:6px 10px 6px 0;border:2px solid transparent}'
             . '.btn-primary{background:#e11d48;color:#fff}.btn-primary:focus,.btn-primary:hover{outline:none;border-color:#fff;background:#be123c}'
+            . '.btn-pro{background:#2563eb;color:#fff}.btn-pro:focus,.btn-pro:hover{outline:none;border-color:#fff;background:#1d4ed8}'
             . '.btn-sec{background:#1e293b;color:#f8fafc;border-color:#475569}.btn-sec:focus,.btn-sec:hover{outline:none;border-color:#fff;background:#334155}'
-            . '.urlbox{background:#070d18;border:1px dashed #38bdf8;border-radius:10px;padding:12px 16px;font-family:monospace;font-size:20px;color:#38bdf8;margin:10px 0;word-break:break-all}'
+            . '.urlbox{background:#070d18;border:1px dashed #38bdf8;border-radius:10px;padding:12px 16px;font-family:monospace;font-size:19px;color:#38bdf8;margin:10px 0;word-break:break-all}'
+            . '.pro-content a{color:#7dd3fc}.pro-content p{color:#e2e8f0;margin:0 0 12px}'
             . 'ol{margin:8px 0 0 20px;padding:0;color:#cbd5e1}li{margin-bottom:8px}'
             . '.warn{background:#2b1d0e;border:1px solid #92400e;color:#fde68a;padding:12px 16px;border-radius:10px;font-size:14px;margin-top:16px}'
+            . '.tip{background:#0f291e;border:1px solid #166534;color:#bbf7d0;padding:12px 16px;border-radius:10px;font-size:14px;margin-top:14px}'
             . '</style></head><body><div class="wrap">'
+            . $pro_html
             . '<div class="card">'
             . '<h1>TubeMute v' . esc_html($version) . '</h1>'
             . '<p class="sub">Офіційний файл встановлення APK для Android TV, Google TV та смартфона.</p>'
             . '<a class="btn btn-primary" href="' . esc_url($apk_url) . '" autofocus>&#11015; Завантажити TubeMute v' . esc_html($version) . ' (APK)</a>'
             . '<a class="btn btn-sec" href="' . esc_url($release_url) . '" target="_blank">Сторінка релізу GitHub</a>'
-            . '<div class="warn"><strong>Важливо:</strong> Якщо раніше встановлювали тестову збірку (<code>debug</code>) з прев’ю або іншим підписом і Android пише «Оновлення неможливо / додаток не встановлено» — спочатку видаліть старий TubeMute на ТВ/телефоні, а потім встановіть цей APK. Далі всі наступні релізи оновлюватимуться поверх без видалення.</div>'
+            . '<div class="tip"><strong>Зручні оновлення:</strong> Починаючи з версії <code>2.4.11</code>, додаток сам завантажує нові версії всередині TubeMute і відкриває встановлення на телефоні та телевізорі — без браузера, Google Play і сторонніх програм.</div>'
+            . '<div class="warn"><strong>Важливо:</strong> Якщо раніше встановлювали тестову збірку (<code>debug</code>) або інший підпис і Android пише «Оновлення неможливо / додаток не встановлено» — спочатку видаліть старий TubeMute, а потім встановіть цей APK. Далі всі релізи оновлюватимуться поверх без видалення.</div>'
             . '</div>'
             . '<div class="card">'
-            . '<h2>Спосіб 1: Завантаження в браузері ТВ / Downloader</h2>'
-            . '<p>Коротка адреса для вводу з пульта в ТВ-браузері або додатку <strong>Downloader</strong>:</p>'
-            . '<div class="urlbox">' . esc_html(preg_replace('#^https?://#i', '', $short_page)) . '</div>'
-            . '<p>Або пряме посилання на APK для Downloader:</p>'
-            . '<div class="urlbox">' . esc_html(preg_replace('#^https?://#i', '', $short_dl)) . '</div>'
-            . '</div>'
-            . '<div class="card">'
-            . '<h2>Спосіб 2: Встановлення з USB-флешки на телевізор</h2>'
+            . '<h2>Спосіб 1: Встановлення на смартфон</h2>'
             . '<ol>'
-            . '<li>На комп’ютері або телефоні натисніть <strong>«Завантажити APK»</strong> вище та скопіюйте файл <code>.apk</code> у корінь USB-флешки (FAT32).</li>'
-            . '<li>Вставте флешку в USB-порт телевізора.</li>'
-            . '<li>Відкрийте на ТВ будь-який файловий менеджер (напр. <em>FX File Explorer</em>, <em>X-plore</em> або <em>Files</em> з Google Play), виберіть флешку, натисніть на <code>TubeMute-' . esc_html($version) . '.apk</code> та підтвердьте встановлення.</li>'
+            . '<li>Натисніть <strong>«Завантажити APK»</strong> вище.</li>'
+            . '<li>Відкрийте завантажений файл <code>TubeMute-' . esc_html($version) . '.apk</code>, дозвольте встановлення з браузера та натисніть <strong>«Встановити»</strong>.</li>'
             . '</ol>'
+            . '</div>'
+            . '<div class="card">'
+            . '<h2>Спосіб 2: Перше встановлення на телевізор (USB або браузер ТВ)</h2>'
+            . '<ol>'
+            . '<li>На комп’ютері або телефоні завантажте APK вище та скопіюйте його на USB-флешку (FAT32).</li>'
+            . '<li>Вставте флешку в телевізор, відкрийте файловий менеджер і натисніть на <code>TubeMute-' . esc_html($version) . '.apk</code>.</li>'
+            . '<li>Або введіть у браузері ТВ / <em>Downloader</em> коротку адресу:</li>'
+            . '</ol>'
+            . '<div class="urlbox">' . esc_html(preg_replace('#^https?://#i', '', $short_page)) . '</div>'
+            . '<p class="sub" style="margin:0;">Пряме посилання на останній APK: <code>' . esc_html(preg_replace('#^https?://#i', '', $short_dl)) . '</code></p>'
             . '</div></div></body></html>';
         exit;
+    }
+
+    private static function render_tm_pro_card($settings, $prefill_email = '') {
+        if (empty($settings['tm_pro_enabled'])) { return ''; }
+        $title = sanitize_text_field((string)($settings['tm_pro_title'] ?? 'Оформити TubeMute PRO')) ?: 'Оформити TubeMute PRO';
+        $price = trim((string)($settings['pro_price_text'] ?? ''));
+        $payment_url = esc_url_raw((string)($settings['payment_url'] ?? ''));
+        $btn_text = sanitize_text_field((string)($settings['tm_pro_button_text'] ?? 'Перейти до оплати PRO')) ?: 'Перейти до оплати PRO';
+        $raw_html = (string)($settings['tm_pro_html'] ?? '');
+        $rendered_html = $raw_html !== '' ? do_shortcode(wp_kses_post($raw_html)) : '';
+        if ($rendered_html === '' && $payment_url === '') { return ''; }
+
+        $out = '<div class="card card-pro">';
+        $out .= '<h2>&#11088; ' . esc_html($title) . '</h2>';
+        if ($price !== '') {
+            $out .= '<div class="price">' . esc_html($price) . '</div>';
+        }
+        if ($prefill_email !== '') {
+            $out .= '<p class="sub" style="margin-bottom:10px;">Ваш email для активації: <strong>' . esc_html($prefill_email) . '</strong></p>';
+        }
+        if ($rendered_html !== '') {
+            $out .= '<div class="pro-content">' . $rendered_html . '</div>';
+        }
+        if ($payment_url !== '') {
+            $out .= '<p style="margin:12px 0 0;"><a class="btn btn-pro" href="' . esc_url($payment_url) . '" target="_blank" rel="noopener">' . esc_html($btn_text) . '</a></p>';
+        }
+        $out .= '</div>';
+        return $out;
+    }
+
+    public static function shortcode_pro_block() {
+        return self::render_tm_pro_card(self::settings());
+    }
+
+    public static function shortcode_download_block() {
+        $release = self::fetch_latest_github_release(false);
+        $version = !empty($release['version']) ? (string)$release['version'] : self::VERSION;
+        $fallback_apk = 'https://github.com/' . self::GITHUB_REPO . '/releases/latest/download/TubeMute-latest.apk';
+        $apk_url = !empty($release['apk_url']) ? (string)$release['apk_url'] : $fallback_apk;
+        return '<p><a href="' . esc_url($apk_url) . '" class="button button-primary">Завантажити TubeMute v' . esc_html($version) . ' (APK)</a></p>';
     }
 
     private static function extract_promo_from_html($html, $default_cta = 'Детальніше') {
@@ -740,6 +798,10 @@ final class TubeMute {
             $settings['promo_title'] = sanitize_text_field(wp_unslash($_POST['promo_title'] ?? ''));
             $settings['promo_url'] = esc_url_raw(wp_unslash($_POST['promo_url'] ?? ''));
             $settings['promo_cta'] = sanitize_text_field(wp_unslash($_POST['promo_cta'] ?? 'Детальніше')) ?: 'Детальніше';
+            $settings['tm_pro_enabled'] = !empty($_POST['tm_pro_enabled']) ? 1 : 0;
+            $settings['tm_pro_title'] = sanitize_text_field(wp_unslash($_POST['tm_pro_title'] ?? 'Оформити TubeMute PRO')) ?: 'Оформити TubeMute PRO';
+            $settings['tm_pro_html'] = wp_kses_post(wp_unslash($_POST['tm_pro_html'] ?? ''));
+            $settings['tm_pro_button_text'] = sanitize_text_field(wp_unslash($_POST['tm_pro_button_text'] ?? 'Перейти до оплати PRO')) ?: 'Перейти до оплати PRO';
             update_option(self::OPT, $settings, false);
             echo '<div class="notice notice-success"><p>Налаштування збережено.</p></div>';
         }
@@ -844,7 +906,13 @@ final class TubeMute {
         } else {
             echo '<p class="description">Зараз промо-блок вимкнено або в UA Project Manager (<code>tubemute-access-api</code>) порожньо.</p>';
         }
-        echo '</td></tr></table>';
+        echo '</td></tr>';
+        echo '<tr><th colspan="2"><h3 style="margin:8px 0 0;">Сторінка ' . esc_html($short_tm_url) . ' — блок оплати PRO</h3><p class="description" style="font-weight:normal;margin:4px 0 0;">Ця сторінка створюється плагіном автоматично (її немає в розділі «Сторінки» WordPress) і редагується прямо тут. За потреби на будь-якій звичайній сторінці також можна вставити шорткоди <code>[tubemute_pro]</code> і <code>[tubemute_download]</code>.</p></th></tr>';
+        echo '<tr><th>Показувати блок PRO на /tm</th><td><label><input type="checkbox" name="tm_pro_enabled" value="1" '.checked(1, (int)$settings['tm_pro_enabled'], false).'> Виводити картку оплати TubeMute PRO на початку сторінки <code>/tm</code></label></td></tr>';
+        echo '<tr><th>Заголовок блоку PRO</th><td><input type="text" class="regular-text" name="tm_pro_title" value="'.esc_attr($settings['tm_pro_title']).'"></td></tr>';
+        echo '<tr><th>Текст кнопки оплати</th><td><input type="text" class="regular-text" name="tm_pro_button_text" value="'.esc_attr($settings['tm_pro_button_text']).'"><p class="description">Кнопка автоматично веде на поле «Посилання на оплату PRO (UA Pay Box)» вище.</p></td></tr>';
+        echo '<tr><th>Вміст / HTML або шорткод блоку оплати</th><td><textarea name="tm_pro_html" rows="6" class="large-text code">'.esc_textarea($settings['tm_pro_html']).'</textarea><p class="description">Можна вставити текст, HTML-блок або шорткод платіжного плагіна (наприклад, UA Pay Box чи іншої форми оплати).</p></td></tr>';
+        echo '</table>';
         submit_button('Зберегти налаштування', 'primary', 'tm_save_settings');
         echo '</form><p><strong>Webhook URL:</strong> <code>'.esc_html($webhook_url).'</code></p>';
         echo '<hr><h2>Додати або змінити користувача</h2><form method="post">';
